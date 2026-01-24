@@ -1,0 +1,108 @@
+# Thumb Shopify Integration - PRD
+
+## Original Problem Statement
+Build a production-ready "Connect Shopify" integration for Thumb. Create a Shopify app (OAuth) so sellers can connect their store, install/approve access, and we securely store the shop domain + access token server-side. Use Shopify Admin API (GraphQL preferred) to import the seller's catalog: products, variants, images, pricing, inventory levels, collections, tags, product type, vendor/brand, options (size/color), and any shipping-related fields that exist in Shopify; for reviews/ratings, support ingestion via metafields and a plug-in adapter for common review apps.
+
+## User Personas
+1. **E-commerce Sellers** - Shopify store owners who want to sync their product catalog with Thumb
+2. **Platform Administrators** - Manage connected stores and monitor sync health
+
+## Core Requirements (Static)
+- Shopify OAuth 2.0 integration for secure store connection
+- Bulk product import with pagination and rate limiting
+- Webhook-based real-time sync (products/create, products/update, products/delete, inventory_levels/update, collections/update)
+- HMAC signature verification for webhooks
+- Idempotency and deduplication for webhook processing
+- Review app adapters (Judge.me, Yotpo, Loox)
+- Seller dashboard with connection status, sync progress, error logs
+
+## User Choices
+- Database: MongoDB (default)
+- Queue: In-memory queue solution
+- UI: Clean minimal dashboard, professional, fast and easy to use
+
+## Architecture
+- **Backend**: FastAPI (Python) with MongoDB
+- **Frontend**: React with Shadcn/UI components
+- **Queue**: In-memory job queue for background imports
+- **API**: RESTful endpoints with /api prefix
+
+## What's Been Implemented (2026-01-24)
+
+### Backend API Endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| /api/shopify/connect | POST | Start OAuth flow |
+| /api/shopify/callback | GET | Handle OAuth callback |
+| /api/shopify/import | POST | Trigger bulk import |
+| /api/shopify/webhook | POST | Receive webhooks |
+| /api/shopify/status | GET | Connection status & stats |
+| /api/shopify/products | GET | List products (paginated) |
+| /api/shopify/collections | GET | List collections |
+| /api/shopify/jobs | GET | List sync jobs |
+| /api/shopify/logs | GET | Error logs |
+| /api/shopify/activity | GET | Recent webhook events |
+| /api/shopify/disconnect | POST | Disconnect store |
+| /api/shopify/collections/{id}/toggle-sync | POST | Toggle collection sync |
+
+### Data Models
+- **Shop**: Connection details, tokens, sync state
+- **Product**: Full product data with variants, images, options
+- **ProductVariant**: SKU, price, inventory, options
+- **ProductImage**: Image URLs and metadata
+- **Collection**: Collection metadata with sync toggle
+- **SyncJob**: Import job tracking
+- **ErrorLog**: Error details for debugging
+- **WebhookEvent**: Webhook deduplication records
+
+### Features
+- ✅ Shopify OAuth flow (connect/callback)
+- ✅ GraphQL-based product/collection fetching
+- ✅ Paginated bulk import with rate limiting
+- ✅ Webhook HMAC verification
+- ✅ Idempotency via payload hashing
+- ✅ Review adapters for Judge.me, Yotpo, Loox
+- ✅ Product schema mapping layer
+- ✅ Background job queue
+- ✅ Error logging
+- ✅ Dashboard UI with tabs (Products, Collections, Activity, Logs)
+- ✅ Product search and pagination
+- ✅ Collection sync toggles
+- ✅ Real-time sync status
+
+## Prioritized Backlog
+
+### P0 - Critical (Required for Production)
+- [ ] Set up Shopify Partner account and get API credentials
+- [ ] Configure SHOPIFY_REDIRECT_URI and WEBHOOK_CALLBACK_URL
+- [ ] Test full OAuth flow with real Shopify store
+- [ ] Deploy to production environment
+
+### P1 - High Priority
+- [ ] Add multi-store support (UI for switching between stores)
+- [ ] Implement incremental sync (only changed products)
+- [ ] Add webhook retry mechanism
+- [ ] Rate limit monitoring dashboard
+
+### P2 - Medium Priority
+- [ ] Add product filtering by collection
+- [ ] Implement collection-specific import
+- [ ] Add export functionality
+- [ ] Email notifications for sync failures
+
+### P3 - Nice to Have
+- [ ] Product diff viewer
+- [ ] Sync scheduling
+- [ ] Bulk operations UI
+- [ ] Analytics dashboard
+
+## Next Tasks
+1. Create Shopify Partner account at https://partners.shopify.com/
+2. Create a new app and get API Key and Secret
+3. Configure environment variables:
+   - SHOPIFY_API_KEY
+   - SHOPIFY_API_SECRET
+   - SHOPIFY_REDIRECT_URI (e.g., https://your-domain.com/api/shopify/callback)
+   - WEBHOOK_CALLBACK_URL (e.g., https://your-domain.com/api/shopify/webhook)
+4. Test OAuth flow with a development store
+5. Register for webhook events in Shopify Partner Dashboard
