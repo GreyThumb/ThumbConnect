@@ -1,34 +1,163 @@
-.App-logo {
-    height: 40vmin;
-    pointer-events: none;
+/* Thumb Shopify Integration Styles */
+
+/* Hero background for connect page */
+.connect-hero {
+    background-image: url('https://images.unsplash.com/photo-1766898765658-ac47d5f650e6?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1MDZ8MHwxfHNlYXJjaHw0fHxhYnN0cmFjdCUyMGRhdGElMjBzeW5jaHJvbml6YXRpb24lMjBtaW5pbWFsaXN0fGVufDB8fHx8MTc2OTIyNTQxOHww&ixlib=rb-4.1.0&q=85');
+    background-size: cover;
+    background-position: center;
+    position: relative;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-    .App-logo {
-        animation: App-logo-spin infinite 20s linear;
+.connect-hero::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: rgba(255, 255, 255, 0.92);
+}
+
+.connect-hero > * {
+    position: relative;
+    z-index: 1;
+}
+
+/* Shopify button style */
+.btn-shopify {
+    background-color: #008060;
+    color: white;
+    transition: all 0.2s ease;
+}
+
+.btn-shopify:hover {
+    background-color: #004C3F;
+    box-shadow: 0 4px 12px rgba(0, 128, 96, 0.3);
+}
+
+.btn-shopify:active {
+    transform: scale(0.97);
+}
+
+/* Status indicators */
+.status-connected {
+    color: #008060;
+    background-color: rgba(0, 128, 96, 0.1);
+}
+
+.status-disconnected {
+    color: #71717A;
+    background-color: #F4F4F5;
+}
+
+.status-syncing {
+    color: #2563EB;
+    background-color: rgba(37, 99, 235, 0.1);
+}
+
+.status-error {
+    color: #EF4444;
+    background-color: rgba(239, 68, 68, 0.1);
+}
+
+/* Card hover effect */
+.card-hover {
+    transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.card-hover:hover {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+/* Table row hover */
+.table-row-hover:hover {
+    background-color: #F8F9FA;
+}
+
+/* Progress bar animation */
+@keyframes progress-stripe {
+    0% {
+        background-position: 1rem 0;
+    }
+    100% {
+        background-position: 0 0;
     }
 }
 
-.App-header {
-    background-color: #0f0f10;
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    font-size: calc(10px + 2vmin);
-    color: white;
+.progress-animated {
+    background-image: linear-gradient(
+        45deg,
+        rgba(255, 255, 255, 0.15) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(255, 255, 255, 0.15) 50%,
+        rgba(255, 255, 255, 0.15) 75%,
+        transparent 75%,
+        transparent
+    );
+    background-size: 1rem 1rem;
+    animation: progress-stripe 1s linear infinite;
 }
 
-.App-link {
-    color: #61dafb;
+/* Bento grid layout */
+.bento-grid {
+    display: grid;
+    grid-template-columns: repeat(1, 1fr);
+    gap: 1.5rem;
 }
 
-@keyframes App-logo-spin {
+@media (min-width: 768px) {
+    .bento-grid {
+        grid-template-columns: repeat(3, 1fr);
+    }
+}
+
+/* Stat card */
+.stat-value {
+    font-family: 'Outfit', sans-serif;
+    font-weight: 700;
+    font-size: 2.5rem;
+    line-height: 1;
+    letter-spacing: -0.02em;
+}
+
+/* Monospace text for IDs */
+.mono-text {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.875rem;
+}
+
+/* Sync animation */
+@keyframes spin-slow {
     from {
         transform: rotate(0deg);
     }
     to {
         transform: rotate(360deg);
     }
+}
+
+.animate-spin-slow {
+    animation: spin-slow 2s linear infinite;
+}
+
+/* Fade in animation */
+@keyframes fade-in {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.animate-fade-in {
+    animation: fade-in 0.3s ease-out;
+}
+
+/* Input focus ring */
+.input-focus:focus {
+    outline: none;
+    ring: 2px;
+    ring-offset: 2px;
+    ring-color: #008060;
 }
