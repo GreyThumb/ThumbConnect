@@ -550,6 +550,9 @@ def map_shopify_product_to_thumb(shop_id: str, shopify_product: Dict) -> Product
 # ============== WEBHOOK VERIFICATION ==============
 def verify_shopify_webhook(data: bytes, hmac_header: str) -> bool:
     """Verify webhook HMAC signature"""
+    if not hmac_header:
+        return False
+    
     if not SHOPIFY_API_SECRET:
         logger.warning("SHOPIFY_API_SECRET not set, skipping HMAC verification")
         return True
