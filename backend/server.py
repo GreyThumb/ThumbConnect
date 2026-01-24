@@ -1,15 +1,23 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, Request, HTTPException, BackgroundTasks, Query
+from fastapi.responses import RedirectResponse
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
+import hashlib
+import hmac
+import base64
+import json
+import asyncio
+import httpx
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
-from typing import List
-import uuid
+from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
-
+from enum import Enum
+from urllib.parse import urlencode
+import secrets
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -19,52 +27,1138 @@ mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
 
-# Create the main app without a prefix
-app = FastAPI()
+# Shopify config
+SHOPIFY_API_KEY = os.environ.get('SHOPIFY_API_KEY', '')
+SHOPIFY_API_SECRET = os.environ.get('SHOPIFY_API_SECRET', '')
+SHOPIFY_SCOPES = os.environ.get('SHOPIFY_SCOPES', 'read_products,read_inventory,read_product_listings')
+SHOPIFY_REDIRECT_URI = os.environ.get('SHOPIFY_REDIRECT_URI', '')
+SHOPIFY_API_VERSION = '2024-01'
+
+# Create the main app
+app = FastAPI(title="Thumb Shopify Integration")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# ============== ENUMS ==============
+class SyncStatus(str, Enum):
+    PENDING = "pending"
+    IN_PROGRESS = "in_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+class WebhookTopic(str, Enum):
+    PRODUCTS_CREATE = "products/create"
+    PRODUCTS_UPDATE = "products/update"
+    PRODUCTS_DELETE = "products/delete"
+    INVENTORY_UPDATE = "inventory_levels/update"
+    COLLECTIONS_UPDATE = "collections/update"
+
+# ============== PYDANTIC MODELS ==============
+class ShopConnection(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    shop_domain: str
+    access_token: str
+    scopes: str
+    connected_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    is_active: bool = True
+    last_sync_at: Optional[datetime] = None
+
+class ProductVariant(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    shopify_id: str
+    product_id: str
+    title: str
+    sku: Optional[str] = None
+    barcode: Optional[str] = None
+    price: str
+    compare_at_price: Optional[str] = None
+    inventory_quantity: int = 0
+    inventory_item_id: Optional[str] = None
+    weight: Optional[float] = None
+    weight_unit: Optional[str] = None
+    option1: Optional[str] = None
+    option2: Optional[str] = None
+    option3: Optional[str] = None
+    requires_shipping: bool = True
+    taxable: bool = True
+
+class ProductImage(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    shopify_id: str
+    product_id: str
+    src: str
+    alt: Optional[str] = None
+    position: int = 0
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+class Product(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    shop_id: str
+    shopify_id: str
+    title: str
+    handle: str
+    description: Optional[str] = None
+    vendor: Optional[str] = None
+    product_type: Optional[str] = None
+    tags: List[str] = []
+    status: str = "active"
+    variants: List[ProductVariant] = []
+    images: List[ProductImage] = []
+    options: List[Dict[str, Any]] = []
+    collections: List[str] = []
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # Review fields from metafields
+    average_rating: Optional[float] = None
+    review_count: Optional[int] = None
+    reviews_source: Optional[str] = None
+
+class Collection(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    shop_id: str
+    shopify_id: str
+    title: str
+    handle: str
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+    products_count: int = 0
+    is_synced: bool = False
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class SyncJob(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    shop_id: str
+    job_type: str
+    status: SyncStatus = SyncStatus.PENDING
+    total_items: int = 0
+    processed_items: int = 0
+    error_count: int = 0
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class ErrorLog(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    shop_id: str
+    job_id: Optional[str] = None
+    error_type: str
+    message: str
+    details: Optional[Dict[str, Any]] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class WebhookEvent(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    shop_id: str
+    topic: str
+    shopify_id: str
+    payload_hash: str
+    processed: bool = False
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+# ============== REQUEST/RESPONSE MODELS ==============
+class ConnectRequest(BaseModel):
+    shop_domain: str
+
+class ImportRequest(BaseModel):
+    shop_id: str
+    collection_ids: Optional[List[str]] = None
+
+class ConnectionStatus(BaseModel):
+    connected: bool
+    shop_domain: Optional[str] = None
+    connected_at: Optional[str] = None
+    last_sync_at: Optional[str] = None
+    stats: Dict[str, int] = {}
+
+# ============== IN-MEMORY JOB QUEUE ==============
+class JobQueue:
+    def __init__(self):
+        self.jobs: Dict[str, Dict] = {}
+        self.processing = False
     
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    async def add_job(self, job_id: str, job_type: str, data: Dict):
+        self.jobs[job_id] = {"type": job_type, "data": data, "status": "pending"}
+        logger.info(f"Job {job_id} added to queue")
+    
+    def get_job(self, job_id: str) -> Optional[Dict]:
+        return self.jobs.get(job_id)
+    
+    def update_job(self, job_id: str, updates: Dict):
+        if job_id in self.jobs:
+            self.jobs[job_id].update(updates)
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+job_queue = JobQueue()
 
-# Add your routes to the router instead of directly to app
+# ============== SHOPIFY API CLIENT ==============
+class ShopifyClient:
+    def __init__(self, shop_domain: str, access_token: str):
+        self.shop_domain = shop_domain
+        self.access_token = access_token
+        self.base_url = f"https://{shop_domain}/admin/api/{SHOPIFY_API_VERSION}"
+        self.graphql_url = f"https://{shop_domain}/admin/api/{SHOPIFY_API_VERSION}/graphql.json"
+        self.headers = {
+            "X-Shopify-Access-Token": access_token,
+            "Content-Type": "application/json"
+        }
+        self.rate_limit_remaining = 40
+        self.rate_limit_max = 40
+    
+    async def _check_rate_limit(self, response: httpx.Response):
+        """Check and handle rate limiting"""
+        limit_header = response.headers.get("X-Shopify-Shop-Api-Call-Limit", "0/40")
+        current, max_limit = map(int, limit_header.split("/"))
+        self.rate_limit_remaining = max_limit - current
+        
+        if self.rate_limit_remaining < 5:
+            logger.warning(f"Rate limit low: {self.rate_limit_remaining} remaining")
+            await asyncio.sleep(1)
+        
+        if response.status_code == 429:
+            retry_after = float(response.headers.get("Retry-After", "2"))
+            logger.warning(f"Rate limited, waiting {retry_after}s")
+            await asyncio.sleep(retry_after)
+            return True
+        return False
+    
+    async def graphql_query(self, query: str, variables: Optional[Dict] = None) -> Dict:
+        """Execute GraphQL query with rate limiting"""
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for attempt in range(3):
+                response = await client.post(
+                    self.graphql_url,
+                    headers=self.headers,
+                    json={"query": query, "variables": variables or {}}
+                )
+                
+                if await self._check_rate_limit(response):
+                    continue
+                
+                if response.status_code == 200:
+                    return response.json()
+                
+                logger.error(f"GraphQL error: {response.status_code} - {response.text}")
+                raise HTTPException(status_code=response.status_code, detail="Shopify API error")
+            
+            raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    
+    async def get_products(self, cursor: Optional[str] = None, limit: int = 50) -> Dict:
+        """Fetch products with pagination"""
+        query = """
+        query getProducts($first: Int!, $after: String) {
+            products(first: $first, after: $after) {
+                pageInfo {
+                    hasNextPage
+                    endCursor
+                }
+                edges {
+                    node {
+                        id
+                        title
+                        handle
+                        descriptionHtml
+                        vendor
+                        productType
+                        tags
+                        status
+                        createdAt
+                        updatedAt
+                        options {
+                            id
+                            name
+                            values
+                        }
+                        images(first: 10) {
+                            edges {
+                                node {
+                                    id
+                                    src
+                                    altText
+                                    width
+                                    height
+                                }
+                            }
+                        }
+                        variants(first: 100) {
+                            edges {
+                                node {
+                                    id
+                                    title
+                                    sku
+                                    barcode
+                                    price
+                                    compareAtPrice
+                                    inventoryQuantity
+                                    inventoryItem {
+                                        id
+                                    }
+                                    weight
+                                    weightUnit
+                                    selectedOptions {
+                                        name
+                                        value
+                                    }
+                                    requiresShipping
+                                    taxable
+                                }
+                            }
+                        }
+                        metafields(first: 10) {
+                            edges {
+                                node {
+                                    namespace
+                                    key
+                                    value
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        """
+        variables = {"first": limit, "after": cursor}
+        return await self.graphql_query(query, variables)
+    
+    async def get_collections(self, cursor: Optional[str] = None, limit: int = 50) -> Dict:
+        """Fetch collections with pagination"""
+        query = """
+        query getCollections($first: Int!, $after: String) {
+            collections(first: $first, after: $after) {
+                pageInfo {
+                    hasNextPage
+                    endCursor
+                }
+                edges {
+                    node {
+                        id
+                        title
+                        handle
+                        descriptionHtml
+                        productsCount
+                        image {
+                            src
+                        }
+                    }
+                }
+            }
+        }
+        """
+        variables = {"first": limit, "after": cursor}
+        return await self.graphql_query(query, variables)
+    
+    async def register_webhooks(self) -> bool:
+        """Register webhooks for sync"""
+        topics = [
+            "PRODUCTS_CREATE",
+            "PRODUCTS_UPDATE", 
+            "PRODUCTS_DELETE",
+            "INVENTORY_LEVELS_UPDATE",
+            "COLLECTIONS_UPDATE"
+        ]
+        
+        callback_url = os.environ.get('WEBHOOK_CALLBACK_URL', '')
+        if not callback_url:
+            logger.warning("WEBHOOK_CALLBACK_URL not set, skipping webhook registration")
+            return False
+        
+        for topic in topics:
+            mutation = """
+            mutation webhookSubscriptionCreate($topic: WebhookSubscriptionTopic!, $callbackUrl: URL!) {
+                webhookSubscriptionCreate(topic: $topic, webhookSubscription: {callbackUrl: $callbackUrl, format: JSON}) {
+                    webhookSubscription {
+                        id
+                    }
+                    userErrors {
+                        field
+                        message
+                    }
+                }
+            }
+            """
+            try:
+                await self.graphql_query(mutation, {
+                    "topic": topic,
+                    "callbackUrl": callback_url
+                })
+                logger.info(f"Registered webhook for {topic}")
+            except Exception as e:
+                logger.error(f"Failed to register webhook {topic}: {e}")
+        
+        return True
+
+# ============== REVIEW ADAPTERS ==============
+class ReviewAdapter:
+    """Base adapter for review apps"""
+    def parse_reviews(self, metafields: List[Dict]) -> Dict:
+        return {"average_rating": None, "review_count": None, "source": None}
+
+class JudgeMeAdapter(ReviewAdapter):
+    def parse_reviews(self, metafields: List[Dict]) -> Dict:
+        for mf in metafields:
+            if mf.get("namespace") == "judgeme" or "judge" in mf.get("namespace", "").lower():
+                try:
+                    data = json.loads(mf.get("value", "{}"))
+                    return {
+                        "average_rating": data.get("rating"),
+                        "review_count": data.get("reviewCount"),
+                        "source": "judge.me"
+                    }
+                except:
+                    pass
+        return {"average_rating": None, "review_count": None, "source": None}
+
+class YotpoAdapter(ReviewAdapter):
+    def parse_reviews(self, metafields: List[Dict]) -> Dict:
+        for mf in metafields:
+            if mf.get("namespace") == "yotpo" or "yotpo" in mf.get("key", "").lower():
+                try:
+                    data = json.loads(mf.get("value", "{}"))
+                    return {
+                        "average_rating": data.get("average_score"),
+                        "review_count": data.get("reviews_count"),
+                        "source": "yotpo"
+                    }
+                except:
+                    pass
+        return {"average_rating": None, "review_count": None, "source": None}
+
+class LooxAdapter(ReviewAdapter):
+    def parse_reviews(self, metafields: List[Dict]) -> Dict:
+        for mf in metafields:
+            if mf.get("namespace") == "loox" or "loox" in mf.get("key", "").lower():
+                try:
+                    data = json.loads(mf.get("value", "{}"))
+                    return {
+                        "average_rating": data.get("rating"),
+                        "review_count": data.get("num_reviews"),
+                        "source": "loox"
+                    }
+                except:
+                    pass
+        return {"average_rating": None, "review_count": None, "source": None}
+
+def get_reviews_from_metafields(metafields: List[Dict]) -> Dict:
+    """Try all review adapters"""
+    adapters = [JudgeMeAdapter(), YotpoAdapter(), LooxAdapter()]
+    for adapter in adapters:
+        result = adapter.parse_reviews(metafields)
+        if result.get("average_rating") is not None:
+            return result
+    return {"average_rating": None, "review_count": None, "source": None}
+
+# ============== PRODUCT MAPPING ==============
+def map_shopify_product_to_thumb(shop_id: str, shopify_product: Dict) -> Product:
+    """Map Shopify product to Thumb's internal schema"""
+    node = shopify_product
+    shopify_id = node["id"].split("/")[-1]
+    
+    # Map variants
+    variants = []
+    for v_edge in node.get("variants", {}).get("edges", []):
+        v = v_edge["node"]
+        variant_id = v["id"].split("/")[-1]
+        options = v.get("selectedOptions", [])
+        variants.append(ProductVariant(
+            id=secrets.token_hex(8),
+            shopify_id=variant_id,
+            product_id=shopify_id,
+            title=v["title"],
+            sku=v.get("sku"),
+            barcode=v.get("barcode"),
+            price=v["price"],
+            compare_at_price=v.get("compareAtPrice"),
+            inventory_quantity=v.get("inventoryQuantity", 0),
+            inventory_item_id=v.get("inventoryItem", {}).get("id", "").split("/")[-1] if v.get("inventoryItem") else None,
+            weight=v.get("weight"),
+            weight_unit=v.get("weightUnit"),
+            option1=options[0]["value"] if len(options) > 0 else None,
+            option2=options[1]["value"] if len(options) > 1 else None,
+            option3=options[2]["value"] if len(options) > 2 else None,
+            requires_shipping=v.get("requiresShipping", True),
+            taxable=v.get("taxable", True)
+        ))
+    
+    # Map images
+    images = []
+    for idx, i_edge in enumerate(node.get("images", {}).get("edges", [])):
+        i = i_edge["node"]
+        image_id = i["id"].split("/")[-1]
+        images.append(ProductImage(
+            id=secrets.token_hex(8),
+            shopify_id=image_id,
+            product_id=shopify_id,
+            src=i["src"],
+            alt=i.get("altText"),
+            position=idx,
+            width=i.get("width"),
+            height=i.get("height")
+        ))
+    
+    # Map options
+    options = []
+    for opt in node.get("options", []):
+        options.append({
+            "id": opt["id"].split("/")[-1],
+            "name": opt["name"],
+            "values": opt["values"]
+        })
+    
+    # Parse reviews from metafields
+    metafields = [m["node"] for m in node.get("metafields", {}).get("edges", [])]
+    reviews = get_reviews_from_metafields(metafields)
+    
+    # Handle tags
+    tags = node.get("tags", [])
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",")]
+    
+    return Product(
+        shop_id=shop_id,
+        shopify_id=shopify_id,
+        title=node["title"],
+        handle=node["handle"],
+        description=node.get("descriptionHtml"),
+        vendor=node.get("vendor"),
+        product_type=node.get("productType"),
+        tags=tags,
+        status=node.get("status", "active").lower(),
+        variants=variants,
+        images=images,
+        options=options,
+        average_rating=reviews.get("average_rating"),
+        review_count=reviews.get("review_count"),
+        reviews_source=reviews.get("source")
+    )
+
+# ============== WEBHOOK VERIFICATION ==============
+def verify_shopify_webhook(data: bytes, hmac_header: str) -> bool:
+    """Verify webhook HMAC signature"""
+    if not SHOPIFY_API_SECRET:
+        logger.warning("SHOPIFY_API_SECRET not set, skipping HMAC verification")
+        return True
+    
+    computed_hmac = base64.b64encode(
+        hmac.new(SHOPIFY_API_SECRET.encode(), data, hashlib.sha256).digest()
+    ).decode()
+    
+    return hmac.compare_digest(computed_hmac, hmac_header)
+
+def compute_payload_hash(payload: Dict) -> str:
+    """Compute hash for deduplication"""
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
+
+# ============== IMPORT JOBS ==============
+async def run_import_job(shop_id: str, job_id: str, collection_ids: Optional[List[str]] = None):
+    """Background job to import products"""
+    try:
+        # Get shop connection
+        shop_doc = await db.shops.find_one({"id": shop_id}, {"_id": 0})
+        if not shop_doc:
+            raise Exception("Shop not found")
+        
+        shop = ShopConnection(**shop_doc)
+        shopify = ShopifyClient(shop.shop_domain, shop.access_token)
+        
+        # Update job status
+        await db.sync_jobs.update_one(
+            {"id": job_id},
+            {"$set": {"status": SyncStatus.IN_PROGRESS, "started_at": datetime.now(timezone.utc).isoformat()}}
+        )
+        
+        # Import products with pagination
+        cursor = None
+        total_imported = 0
+        error_count = 0
+        
+        while True:
+            try:
+                result = await shopify.get_products(cursor=cursor, limit=50)
+                products_data = result.get("data", {}).get("products", {})
+                edges = products_data.get("edges", [])
+                
+                for edge in edges:
+                    try:
+                        product = map_shopify_product_to_thumb(shop_id, edge["node"])
+                        product_dict = product.model_dump()
+                        product_dict["created_at"] = product_dict["created_at"].isoformat()
+                        product_dict["updated_at"] = product_dict["updated_at"].isoformat()
+                        
+                        # Upsert product
+                        await db.products.update_one(
+                            {"shop_id": shop_id, "shopify_id": product.shopify_id},
+                            {"$set": product_dict},
+                            upsert=True
+                        )
+                        total_imported += 1
+                    except Exception as e:
+                        error_count += 1
+                        await log_error(shop_id, job_id, "product_import", str(e), {"product_id": edge.get("node", {}).get("id")})
+                
+                # Update progress
+                await db.sync_jobs.update_one(
+                    {"id": job_id},
+                    {"$set": {"processed_items": total_imported, "error_count": error_count}}
+                )
+                
+                # Check for more pages
+                page_info = products_data.get("pageInfo", {})
+                if not page_info.get("hasNextPage"):
+                    break
+                cursor = page_info.get("endCursor")
+                
+                # Small delay between batches
+                await asyncio.sleep(0.5)
+                
+            except Exception as e:
+                logger.error(f"Import batch error: {e}")
+                error_count += 1
+                await log_error(shop_id, job_id, "batch_import", str(e))
+                break
+        
+        # Import collections
+        cursor = None
+        while True:
+            try:
+                result = await shopify.get_collections(cursor=cursor, limit=50)
+                collections_data = result.get("data", {}).get("collections", {})
+                edges = collections_data.get("edges", [])
+                
+                for edge in edges:
+                    node = edge["node"]
+                    collection_id = node["id"].split("/")[-1]
+                    collection = Collection(
+                        shop_id=shop_id,
+                        shopify_id=collection_id,
+                        title=node["title"],
+                        handle=node["handle"],
+                        description=node.get("descriptionHtml"),
+                        image_url=node.get("image", {}).get("src") if node.get("image") else None,
+                        products_count=node.get("productsCount", 0)
+                    )
+                    collection_dict = collection.model_dump()
+                    collection_dict["updated_at"] = collection_dict["updated_at"].isoformat()
+                    
+                    await db.collections.update_one(
+                        {"shop_id": shop_id, "shopify_id": collection_id},
+                        {"$set": collection_dict},
+                        upsert=True
+                    )
+                
+                page_info = collections_data.get("pageInfo", {})
+                if not page_info.get("hasNextPage"):
+                    break
+                cursor = page_info.get("endCursor")
+                
+            except Exception as e:
+                logger.error(f"Collection import error: {e}")
+                await log_error(shop_id, job_id, "collection_import", str(e))
+                break
+        
+        # Update job as completed
+        await db.sync_jobs.update_one(
+            {"id": job_id},
+            {"$set": {
+                "status": SyncStatus.COMPLETED,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "total_items": total_imported,
+                "processed_items": total_imported,
+                "error_count": error_count
+            }}
+        )
+        
+        # Update shop last_sync_at
+        await db.shops.update_one(
+            {"id": shop_id},
+            {"$set": {"last_sync_at": datetime.now(timezone.utc).isoformat()}}
+        )
+        
+        logger.info(f"Import completed: {total_imported} products, {error_count} errors")
+        
+    except Exception as e:
+        logger.error(f"Import job failed: {e}")
+        await db.sync_jobs.update_one(
+            {"id": job_id},
+            {"$set": {"status": SyncStatus.FAILED, "completed_at": datetime.now(timezone.utc).isoformat()}}
+        )
+        await log_error(shop_id, job_id, "import_job", str(e))
+
+async def log_error(shop_id: str, job_id: Optional[str], error_type: str, message: str, details: Optional[Dict] = None):
+    """Log error to database"""
+    error = ErrorLog(
+        shop_id=shop_id,
+        job_id=job_id,
+        error_type=error_type,
+        message=message,
+        details=details
+    )
+    error_dict = error.model_dump()
+    error_dict["created_at"] = error_dict["created_at"].isoformat()
+    await db.error_logs.insert_one(error_dict)
+
+# ============== API ENDPOINTS ==============
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "Thumb Shopify Integration API", "version": "1.0.0"}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
+@api_router.post("/shopify/connect")
+async def connect_shopify(request: ConnectRequest):
+    """Start OAuth flow - returns redirect URL"""
+    shop_domain = request.shop_domain.strip()
+    if not shop_domain.endswith(".myshopify.com"):
+        shop_domain = f"{shop_domain}.myshopify.com"
     
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
+    if not SHOPIFY_API_KEY:
+        raise HTTPException(status_code=500, detail="Shopify API credentials not configured")
     
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+    # Generate state for CSRF protection
+    state = secrets.token_hex(16)
+    await db.oauth_states.insert_one({
+        "state": state,
+        "shop_domain": shop_domain,
+        "created_at": datetime.now(timezone.utc).isoformat()
+    })
+    
+    # Build OAuth URL
+    params = {
+        "client_id": SHOPIFY_API_KEY,
+        "scope": SHOPIFY_SCOPES,
+        "redirect_uri": SHOPIFY_REDIRECT_URI,
+        "state": state
+    }
+    auth_url = f"https://{shop_domain}/admin/oauth/authorize?{urlencode(params)}"
+    
+    return {"redirect_url": auth_url, "state": state}
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+@api_router.get("/shopify/callback")
+async def shopify_callback(
+    request: Request,
+    code: str = Query(...),
+    shop: str = Query(...),
+    state: str = Query(...),
+    hmac: str = Query(None)
+):
+    """Handle OAuth callback - exchange code for token"""
+    # Verify state
+    state_doc = await db.oauth_states.find_one_and_delete({"state": state})
+    if not state_doc:
+        raise HTTPException(status_code=400, detail="Invalid state parameter")
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    # Exchange code for access token
+    token_url = f"https://{shop}/admin/oauth/access_token"
+    async with httpx.AsyncClient() as client:
+        response = await client.post(token_url, json={
+            "client_id": SHOPIFY_API_KEY,
+            "client_secret": SHOPIFY_API_SECRET,
+            "code": code
+        })
+        
+        if response.status_code != 200:
+            logger.error(f"Token exchange failed: {response.text}")
+            raise HTTPException(status_code=400, detail="Failed to exchange authorization code")
+        
+        token_data = response.json()
     
-    return status_checks
+    access_token = token_data.get("access_token")
+    scopes = token_data.get("scope", "")
+    
+    # Store shop connection
+    shop_connection = ShopConnection(
+        shop_domain=shop,
+        access_token=access_token,
+        scopes=scopes
+    )
+    shop_dict = shop_connection.model_dump()
+    shop_dict["connected_at"] = shop_dict["connected_at"].isoformat()
+    if shop_dict.get("last_sync_at"):
+        shop_dict["last_sync_at"] = shop_dict["last_sync_at"].isoformat()
+    
+    # Upsert shop
+    await db.shops.update_one(
+        {"shop_domain": shop},
+        {"$set": shop_dict},
+        upsert=True
+    )
+    
+    # Register webhooks
+    shopify_client = ShopifyClient(shop, access_token)
+    await shopify_client.register_webhooks()
+    
+    logger.info(f"Shop connected: {shop}")
+    
+    # Redirect to frontend dashboard
+    frontend_url = os.environ.get('FRONTEND_URL', 'http://localhost:3000')
+    return RedirectResponse(url=f"{frontend_url}/dashboard?connected=true&shop={shop}")
+
+@api_router.post("/shopify/import")
+async def trigger_import(request: ImportRequest, background_tasks: BackgroundTasks):
+    """Trigger bulk product import"""
+    # Verify shop exists
+    shop_doc = await db.shops.find_one({"id": request.shop_id}, {"_id": 0})
+    if not shop_doc:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    
+    # Check for existing in-progress job
+    existing_job = await db.sync_jobs.find_one({
+        "shop_id": request.shop_id,
+        "status": SyncStatus.IN_PROGRESS
+    })
+    if existing_job:
+        raise HTTPException(status_code=409, detail="Import already in progress")
+    
+    # Create sync job
+    job = SyncJob(
+        shop_id=request.shop_id,
+        job_type="full_import"
+    )
+    job_dict = job.model_dump()
+    job_dict["created_at"] = job_dict["created_at"].isoformat()
+    await db.sync_jobs.insert_one(job_dict)
+    
+    # Start background import
+    background_tasks.add_task(run_import_job, request.shop_id, job.id, request.collection_ids)
+    
+    return {"job_id": job.id, "status": "started"}
+
+@api_router.post("/shopify/webhook")
+async def receive_webhook(request: Request, background_tasks: BackgroundTasks):
+    """Receive and process Shopify webhooks"""
+    # Get raw body for HMAC verification
+    body = await request.body()
+    
+    # Verify HMAC
+    hmac_header = request.headers.get("X-Shopify-Hmac-Sha256", "")
+    if not verify_shopify_webhook(body, hmac_header):
+        logger.warning("Invalid webhook HMAC")
+        raise HTTPException(status_code=401, detail="Invalid HMAC")
+    
+    # Parse payload
+    payload = json.loads(body)
+    topic = request.headers.get("X-Shopify-Topic", "")
+    shop_domain = request.headers.get("X-Shopify-Shop-Domain", "")
+    
+    # Find shop
+    shop_doc = await db.shops.find_one({"shop_domain": shop_domain}, {"_id": 0})
+    if not shop_doc:
+        logger.warning(f"Webhook for unknown shop: {shop_domain}")
+        raise HTTPException(status_code=404, detail="Shop not found")
+    
+    shop_id = shop_doc["id"]
+    shopify_id = str(payload.get("id", ""))
+    payload_hash = compute_payload_hash(payload)
+    
+    # Check for duplicate (idempotency)
+    existing = await db.webhook_events.find_one({
+        "shop_id": shop_id,
+        "topic": topic,
+        "shopify_id": shopify_id,
+        "payload_hash": payload_hash
+    })
+    if existing:
+        logger.info(f"Duplicate webhook ignored: {topic} {shopify_id}")
+        return {"status": "duplicate_ignored"}
+    
+    # Store webhook event
+    event = WebhookEvent(
+        shop_id=shop_id,
+        topic=topic,
+        shopify_id=shopify_id,
+        payload_hash=payload_hash
+    )
+    event_dict = event.model_dump()
+    event_dict["created_at"] = event_dict["created_at"].isoformat()
+    await db.webhook_events.insert_one(event_dict)
+    
+    # Process webhook based on topic
+    if topic in ["products/create", "products/update"]:
+        await process_product_webhook(shop_id, payload)
+    elif topic == "products/delete":
+        await db.products.delete_one({"shop_id": shop_id, "shopify_id": shopify_id})
+    elif topic == "inventory_levels/update":
+        await process_inventory_webhook(shop_id, payload)
+    elif topic == "collections/update":
+        await process_collection_webhook(shop_id, payload)
+    
+    # Mark as processed
+    await db.webhook_events.update_one(
+        {"id": event.id},
+        {"$set": {"processed": True}}
+    )
+    
+    logger.info(f"Webhook processed: {topic} for {shop_domain}")
+    return {"status": "processed"}
+
+async def process_product_webhook(shop_id: str, payload: Dict):
+    """Process product create/update webhook"""
+    # Transform REST webhook payload to GraphQL-like structure
+    shopify_id = str(payload["id"])
+    
+    variants = []
+    for v in payload.get("variants", []):
+        variants.append(ProductVariant(
+            id=secrets.token_hex(8),
+            shopify_id=str(v["id"]),
+            product_id=shopify_id,
+            title=v.get("title", ""),
+            sku=v.get("sku"),
+            barcode=v.get("barcode"),
+            price=str(v.get("price", "0")),
+            compare_at_price=str(v.get("compare_at_price")) if v.get("compare_at_price") else None,
+            inventory_quantity=v.get("inventory_quantity", 0),
+            inventory_item_id=str(v.get("inventory_item_id")) if v.get("inventory_item_id") else None,
+            weight=v.get("weight"),
+            weight_unit=v.get("weight_unit"),
+            option1=v.get("option1"),
+            option2=v.get("option2"),
+            option3=v.get("option3"),
+            requires_shipping=v.get("requires_shipping", True),
+            taxable=v.get("taxable", True)
+        ))
+    
+    images = []
+    for idx, img in enumerate(payload.get("images", [])):
+        images.append(ProductImage(
+            id=secrets.token_hex(8),
+            shopify_id=str(img["id"]),
+            product_id=shopify_id,
+            src=img.get("src", ""),
+            alt=img.get("alt"),
+            position=idx,
+            width=img.get("width"),
+            height=img.get("height")
+        ))
+    
+    options = []
+    for opt in payload.get("options", []):
+        options.append({
+            "id": str(opt["id"]),
+            "name": opt["name"],
+            "values": opt["values"]
+        })
+    
+    tags = payload.get("tags", "")
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(",") if t.strip()]
+    
+    product = Product(
+        shop_id=shop_id,
+        shopify_id=shopify_id,
+        title=payload.get("title", ""),
+        handle=payload.get("handle", ""),
+        description=payload.get("body_html"),
+        vendor=payload.get("vendor"),
+        product_type=payload.get("product_type"),
+        tags=tags,
+        status=payload.get("status", "active"),
+        variants=[v.model_dump() for v in variants],
+        images=[i.model_dump() for i in images],
+        options=options
+    )
+    
+    product_dict = product.model_dump()
+    product_dict["created_at"] = product_dict["created_at"].isoformat()
+    product_dict["updated_at"] = datetime.now(timezone.utc).isoformat()
+    
+    await db.products.update_one(
+        {"shop_id": shop_id, "shopify_id": shopify_id},
+        {"$set": product_dict},
+        upsert=True
+    )
+
+async def process_inventory_webhook(shop_id: str, payload: Dict):
+    """Process inventory level update webhook"""
+    inventory_item_id = str(payload.get("inventory_item_id", ""))
+    available = payload.get("available", 0)
+    
+    # Find and update variant with this inventory_item_id
+    await db.products.update_one(
+        {"shop_id": shop_id, "variants.inventory_item_id": inventory_item_id},
+        {"$set": {"variants.$.inventory_quantity": available, "updated_at": datetime.now(timezone.utc).isoformat()}}
+    )
+
+async def process_collection_webhook(shop_id: str, payload: Dict):
+    """Process collection update webhook"""
+    collection_id = str(payload.get("id", ""))
+    
+    collection = Collection(
+        shop_id=shop_id,
+        shopify_id=collection_id,
+        title=payload.get("title", ""),
+        handle=payload.get("handle", ""),
+        description=payload.get("body_html"),
+        image_url=payload.get("image", {}).get("src") if payload.get("image") else None
+    )
+    
+    collection_dict = collection.model_dump()
+    collection_dict["updated_at"] = datetime.now(timezone.utc).isoformat()
+    
+    await db.collections.update_one(
+        {"shop_id": shop_id, "shopify_id": collection_id},
+        {"$set": collection_dict},
+        upsert=True
+    )
+
+@api_router.get("/shopify/status")
+async def get_connection_status(shop_domain: Optional[str] = None):
+    """Get connection status and sync stats"""
+    query = {"is_active": True}
+    if shop_domain:
+        query["shop_domain"] = shop_domain
+    
+    shop_doc = await db.shops.find_one(query, {"_id": 0, "access_token": 0})
+    
+    if not shop_doc:
+        return ConnectionStatus(connected=False)
+    
+    # Get stats
+    product_count = await db.products.count_documents({"shop_id": shop_doc["id"]})
+    variant_count = await db.products.aggregate([
+        {"$match": {"shop_id": shop_doc["id"]}},
+        {"$project": {"variant_count": {"$size": "$variants"}}},
+        {"$group": {"_id": None, "total": {"$sum": "$variant_count"}}}
+    ]).to_list(1)
+    variant_total = variant_count[0]["total"] if variant_count else 0
+    
+    collection_count = await db.collections.count_documents({"shop_id": shop_doc["id"]})
+    
+    # Get image count
+    image_count = await db.products.aggregate([
+        {"$match": {"shop_id": shop_doc["id"]}},
+        {"$project": {"image_count": {"$size": "$images"}}},
+        {"$group": {"_id": None, "total": {"$sum": "$image_count"}}}
+    ]).to_list(1)
+    image_total = image_count[0]["total"] if image_count else 0
+    
+    return ConnectionStatus(
+        connected=True,
+        shop_domain=shop_doc["shop_domain"],
+        connected_at=shop_doc.get("connected_at"),
+        last_sync_at=shop_doc.get("last_sync_at"),
+        stats={
+            "products": product_count,
+            "variants": variant_total,
+            "images": image_total,
+            "collections": collection_count
+        }
+    )
+
+@api_router.get("/shopify/shops")
+async def list_shops():
+    """List all connected shops"""
+    shops = await db.shops.find({"is_active": True}, {"_id": 0, "access_token": 0}).to_list(100)
+    return {"shops": shops}
+
+@api_router.get("/shopify/products")
+async def list_products(
+    shop_id: str = Query(...),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    search: Optional[str] = None
+):
+    """List imported products with pagination"""
+    query = {"shop_id": shop_id}
+    if search:
+        query["$or"] = [
+            {"title": {"$regex": search, "$options": "i"}},
+            {"vendor": {"$regex": search, "$options": "i"}},
+            {"product_type": {"$regex": search, "$options": "i"}}
+        ]
+    
+    skip = (page - 1) * limit
+    total = await db.products.count_documents(query)
+    products = await db.products.find(query, {"_id": 0}).skip(skip).limit(limit).to_list(limit)
+    
+    return {
+        "products": products,
+        "total": total,
+        "page": page,
+        "pages": (total + limit - 1) // limit
+    }
+
+@api_router.get("/shopify/collections")
+async def list_collections(shop_id: str = Query(...)):
+    """List imported collections"""
+    collections = await db.collections.find({"shop_id": shop_id}, {"_id": 0}).to_list(100)
+    return {"collections": collections}
+
+@api_router.post("/shopify/collections/{collection_id}/toggle-sync")
+async def toggle_collection_sync(collection_id: str, shop_id: str = Query(...)):
+    """Toggle collection sync status"""
+    result = await db.collections.find_one_and_update(
+        {"shop_id": shop_id, "shopify_id": collection_id},
+        [{"$set": {"is_synced": {"$not": "$is_synced"}}}],
+        return_document=True,
+        projection={"_id": 0}
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    return result
+
+@api_router.get("/shopify/jobs")
+async def list_sync_jobs(shop_id: str = Query(...), limit: int = Query(10, ge=1, le=50)):
+    """List sync jobs"""
+    jobs = await db.sync_jobs.find(
+        {"shop_id": shop_id},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit).to_list(limit)
+    return {"jobs": jobs}
+
+@api_router.get("/shopify/jobs/{job_id}")
+async def get_job_status(job_id: str):
+    """Get specific job status"""
+    job = await db.sync_jobs.find_one({"id": job_id}, {"_id": 0})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+@api_router.get("/shopify/logs")
+async def get_error_logs(
+    shop_id: str = Query(...),
+    limit: int = Query(50, ge=1, le=200)
+):
+    """Get error logs"""
+    logs = await db.error_logs.find(
+        {"shop_id": shop_id},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit).to_list(limit)
+    return {"logs": logs}
+
+@api_router.get("/shopify/activity")
+async def get_recent_activity(shop_id: str = Query(...), limit: int = Query(10, ge=1, le=50)):
+    """Get recent webhook activity"""
+    events = await db.webhook_events.find(
+        {"shop_id": shop_id},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit).to_list(limit)
+    return {"events": events}
+
+@api_router.post("/shopify/disconnect")
+async def disconnect_shop(shop_id: str = Query(...)):
+    """Disconnect a shop"""
+    result = await db.shops.update_one(
+        {"id": shop_id},
+        {"$set": {"is_active": False}}
+    )
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    return {"status": "disconnected"}
 
 # Include the router in the main app
 app.include_router(api_router)
@@ -76,13 +1170,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
