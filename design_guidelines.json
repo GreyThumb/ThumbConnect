@@ -1,0 +1,153 @@
+{
+  "identity": {
+    "name": "E1",
+    "role": "Creative Designer",
+    "principles": [
+      "Fusion over Imitation",
+      "Emotion First",
+      "Content is King",
+      "Zoom In",
+      "Negative Space",
+      "Contrast"
+    ]
+  },
+  "typography": {
+    "fonts": {
+      "headings": {
+        "family": "Outfit, sans-serif",
+        "weights": ["500", "600", "700"],
+        "tracking": "-0.02em",
+        "usage": "Use for all page titles, widget headers, and modal titles. Do NOT use Inter."
+      },
+      "body": {
+        "family": "Public Sans, sans-serif",
+        "weights": ["400", "500"],
+        "usage": "Use for all standard text, table data, and labels."
+      },
+      "mono": {
+        "family": "JetBrains Mono, monospace",
+        "usage": "Use for API keys, webhooks IDs, and error logs."
+      }
+    },
+    "installation": "Import these fonts via Google Fonts in index.css: @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Public+Sans:wght@400;500&family=JetBrains+Mono:wght@400&display=swap');"
+  },
+  "colors": {
+    "theme": "light",
+    "palette": {
+      "background": "#FFFFFF",
+      "surface": "#F8F9FA",
+      "surface_hover": "#F4F4F5",
+      "border": "#E4E4E7",
+      "primary": "#18181B",
+      "primary_foreground": "#FFFFFF",
+      "secondary": "#F4F4F5",
+      "secondary_foreground": "#18181B",
+      "muted": "#71717A",
+      "accent_shopify": "#008060",
+      "accent_shopify_hover": "#004C3F",
+      "success": "#10B981",
+      "warning": "#F59E0B",
+      "error": "#EF4444"
+    },
+    "usage_rules": [
+      "Never use pure black (#000000). Use #18181B.",
+      "Use 'accent_shopify' ONLY for the 'Connect Shopify' button and success indicators.",
+      "Backgrounds should be white. Use 'surface' (#F8F9FA) for subtle section differentiation."
+    ]
+  },
+  "layout": {
+    "spacing_scale": {
+      "container_padding": "p-8 md:p-12",
+      "widget_gap": "gap-6",
+      "internal_padding": "p-6"
+    },
+    "grid_system": {
+      "dashboard": "grid grid-cols-1 md:grid-cols-3 gap-6",
+      "connect_page": "flex flex-col items-center justify-center min-h-[80vh]"
+    },
+    "border_radius": {
+      "default": "rounded-md",
+      "card": "rounded-lg",
+      "button": "rounded-md"
+    }
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-6 font-medium shadow-sm transition-all active:scale-95",
+      "shopify": "bg-[#008060] text-white hover:bg-[#004C3F] h-11 px-8 text-lg font-semibold shadow-md hover:shadow-lg transition-all active:scale-95 flex items-center gap-2",
+      "secondary": "bg-white border border-input hover:bg-accent hover:text-accent-foreground h-10 px-4 shadow-sm"
+    },
+    "cards": {
+      "base": "bg-card text-card-foreground border border-border shadow-sm hover:shadow-md transition-shadow duration-200",
+      "glass": "bg-white/80 backdrop-blur-xl border border-white/20 shadow-xl"
+    },
+    "status_indicators": {
+      "connected": "flex items-center gap-2 text-sm font-medium text-[#008060] bg-[#008060]/10 px-3 py-1 rounded-full",
+      "disconnected": "flex items-center gap-2 text-sm font-medium text-muted-foreground bg-secondary px-3 py-1 rounded-full",
+      "error": "flex items-center gap-2 text-sm font-medium text-destructive bg-destructive/10 px-3 py-1 rounded-full",
+      "syncing": "flex items-center gap-2 text-sm font-medium text-blue-600 bg-blue-50 px-3 py-1 rounded-full animate-pulse"
+    }
+  },
+  "assets": {
+    "images": {
+      "hero_abstract": "https://images.unsplash.com/photo-1766898765658-ac47d5f650e6?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1MDZ8MHwxfHNlYXJjaHw0fHxhYnN0cmFjdCUyMGRhdGElMjBzeW5jaHJvbml6YXRpb24lMjBtaW5pbWFsaXN0fGVufDB8fHx8MTc2OTIyNTQxOHww&ixlib=rb-4.1.0&q=85"
+    },
+    "icons": {
+      "library": "lucide-react",
+      "mapping": {
+        "shopify": "ShoppingBag",
+        "sync": "RefreshCw",
+        "check": "CheckCircle2",
+        "error": "AlertCircle",
+        "products": "Package",
+        "inventory": "Layers",
+        "settings": "Settings2"
+      }
+    }
+  },
+  "pages": {
+    "connect_flow": {
+      "layout": "Centered single card layout",
+      "background": "Use 'hero_abstract' as a full-screen background with a white overlay (opacity 90%) to ensure text readability.",
+      "elements": [
+        "Headline: 'Connect your Store'",
+        "Subheadline: 'Sync products, inventory, and collections in seconds.'",
+        "Primary Action: Large 'Connect Shopify' button",
+        "Trust Signals: 'Secure OAuth 2.0 Connection', 'Read-only access available'"
+      ]
+    },
+    "dashboard": {
+      "layout": "Bento Grid (Mode B)",
+      "widgets": [
+        {
+          "name": "Status Hero",
+          "span": "col-span-1 md:col-span-3",
+          "content": "Connection status, Store URL, Last Sync timestamp. If disconnected, show Connect button."
+        },
+        {
+          "name": "Sync Stats",
+          "span": "col-span-1",
+          "content": "Total Products, Variants, Images imported. Use large numbers."
+        },
+        {
+          "name": "Quick Actions",
+          "span": "col-span-1",
+          "content": "Buttons for 'Sync Now', 'Manage Collections', 'Disconnect'."
+        },
+        {
+          "name": "Recent Activity",
+          "span": "col-span-1 md:col-span-3",
+          "content": "Table showing last 5 webhooks or sync jobs with status badges."
+        }
+      ]
+    }
+  },
+  "universal_guidelines": [
+    "Do not use gradients for text.",
+    "Use 24px-32px padding inside cards.",
+    "All interactive elements must have a hover state.",
+    "Use 'sonner' for all toast notifications (success/error).",
+    "Add data-testid to all buttons and inputs.",
+    "Ensure all text meets APCA contrast standards."
+  ]
+}
