@@ -807,7 +807,7 @@ async def shopify_callback(
     logger.info(f"Shop connected: {shop}")
     
     # Redirect to frontend dashboard
-    frontend_url = os.environ.get('FRONTEND_URL', 'http://localhost:3000')
+    frontend_url = os.environ['FRONTEND_URL']
     return RedirectResponse(url=f"{frontend_url}/dashboard?connected=true&shop={shop}")
 
 @api_router.post("/shopify/import")
