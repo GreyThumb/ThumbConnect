@@ -1539,6 +1539,7 @@ async def create_cart_snapshot(request: CreateSnapshotRequest):
     subtotal = calculate_store_subtotal(items)
     
     # Create immutable snapshot
+    from datetime import timedelta
     snapshot = CartSnapshot(
         user_id=request.user_id,
         cart_id=cart["id"],
@@ -1549,7 +1550,7 @@ async def create_cart_snapshot(request: CreateSnapshotRequest):
         subtotal=subtotal,
         currency=store_data.get("currency", "USD"),
         status=SnapshotStatus.PENDING,
-        expires_at=datetime.now(timezone.utc).replace(hour=datetime.now(timezone.utc).hour + 24)  # 24h expiry
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=24)  # 24h expiry
     )
     
     snapshot_dict = snapshot.model_dump()
