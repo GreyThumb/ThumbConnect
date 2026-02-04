@@ -292,3 +292,82 @@ When Stripe API key is invalid/test, system uses mock mode:
 - Shopify order creation
 - Refunds
 - Seller dashboard for orders
+
+---
+
+## Shopify Order Fan-Out (2026-02-04)
+
+### Overview
+Built backend logic to create Shopify orders from a single Thumb payment with strict store isolation.
+
+### Hard Rules Enforced
+1. ✅ ONE payment_id maps to MANY Shopify orders
+2. ✅ Each Shopify order belongs to exactly ONE store
+3. ✅ Order creation is IDEMPOTENT per store (payment_id + store_id)
+4. ✅ Failure in one store does NOT affect others
+5. ✅ All failures logged with payment_id and store_id
+
+### Order API Endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| /api/orders/create | POST | Fan-out orders from confirmed payment |
+| /api/orders/retry | POST | Retry failed order creation |
+| /api/orders/by-payment/{id} | GET | Get all orders for a payment |
+| /api/orders/by-store/{id} | GET | Get orders for a store |
+| /api/orders/{id} | GET | Get single order |
+| /api/orders/failed | GET | Get all failed orders |
+| /api/orders/logs/{payment_id} | GET | Get creation logs |
+| /api/orders/{id}/fulfillment | PUT | Update fulfillment status |
+
+### Data Models
+
+**ThumbOrder** - Maps ONE payment to MANY Shopify orders:
+- payment_id (references single payment)
+- checkout_session_id
+- store_id, shop_domain (exactly ONE store)
+- shopify_order_id, shopify_order_number, shopify_order_name
+- order_subtotal, shipping_amount, order_total, currency
+- line_items (snapshot of items for this store only)
+- customer_email, customer_name, customer_phone
+- shipping_address, shipping_method, shipping_label
+- status: pending | created | failed | cancelled
+- fulfillment_status: unfulfilled | partial | fulfilled
+- idempotency_key (hash of payment_id + store_id)
+- error_message, error_count, last_error_at
+
+**OrderCreationLog** - Audit trail for debugging:
+- payment_id, store_id, thumb_order_id
+- idempotency_key, action, shopify_order_id
+- error_message, error_details
+
+### Shopify Order Creation
+
+Each order sent to Shopify includes:
+- Line items (only that store's items)
+- Store-specific shipping line
+- Customer info (email, name, phone)
+- Shipping address
+- financial_status: "paid" (external payment)
+- Tags: source:thumb, payment_id:{id}, thumb_order_id:{id}
+- send_receipt: true (triggers order notification)
+- send_fulfillment_receipt: true (triggers shipping notification)
+
+### Idempotency
+
+Idempotency key = SHA256(payment_id + ":" + store_id)[:32]
+- Safe to retry failed orders
+- Prevents duplicate order creation
+- Logged for all creation attempts
+
+### Error Handling
+
+- Failures isolated per store (other stores not affected)
+- All failures logged with full context
+- Retry mechanism for failed orders
+- Error details preserved for debugging
+
+### Not Implemented (Out of Scope)
+- Payment UI (already built)
+- Shipping calculation (already built)
+- Refunds
+- Seller dashboard for orders
