@@ -305,6 +305,378 @@ class ShopifyIntegrationTester:
             self.log_test("GET /shopify/shops returns shops list", False,
                         "Invalid response format", data)
 
+    # ============== CART API TESTS ==============
+    
+    def test_get_cart_empty(self):
+        """Test GET /cart for user with empty cart"""
+        success, data = self.make_request('GET', '/cart?user_id=test-user-empty')
+        
+        if success and isinstance(data, dict):
+            has_cart_id = 'cart_id' in data
+            has_user_id = 'user_id' in data
+            has_stores = 'stores' in data
+            has_total_items = 'total_items' in data
+            
+            if has_cart_id and has_user_id and has_stores and has_total_items:
+                stores = data.get('stores', [])
+                total_items = data.get('total_items', -1)
+                if len(stores) == 0 and total_items == 0:
+                    self.log_test("GET /cart returns empty cart structure", True,
+                                f"Empty cart with {len(stores)} stores, {total_items} items")
+                else:
+                    self.log_test("GET /cart returns empty cart structure", False,
+                                f"Expected empty cart, got {len(stores)} stores, {total_items} items", data)
+            else:
+                self.log_test("GET /cart returns empty cart structure", False,
+                            "Missing required cart fields", data)
+        else:
+            self.log_test("GET /cart returns empty cart structure", False,
+                        "Invalid response format", data)
+
+    def test_get_cart_with_demo_user(self):
+        """Test GET /cart for demo user with seeded data"""
+        success, data = self.make_request('GET', '/cart?user_id=demo-user-001')
+        
+        if success and isinstance(data, dict):
+            has_stores = 'stores' in data
+            has_total_items = 'total_items' in data
+            has_store_count = 'store_count' in data
+            
+            if has_stores and has_total_items and has_store_count:
+                stores = data.get('stores', [])
+                store_count = data.get('store_count', 0)
+                self.log_test("GET /cart returns demo user cart", True,
+                            f"Cart with {len(stores)} stores, store_count: {store_count}")
+                
+                # Validate store structure if stores exist
+                if len(stores) > 0:
+                    first_store = stores[0]
+                    required_fields = ['store_id', 'shop_domain', 'items', 'item_count', 'subtotal']
+                    has_all_fields = all(field in first_store for field in required_fields)
+                    if has_all_fields:
+                        self.log_test("Cart stores have required structure", True,
+                                    f"Store has all required fields: {required_fields}")
+                    else:
+                        missing = [f for f in required_fields if f not in first_store]
+                        self.log_test("Cart stores have required structure", False,
+                                    f"Missing fields: {missing}", first_store)
+            else:
+                self.log_test("GET /cart returns demo user cart", False,
+                            "Missing required cart fields", data)
+        else:
+            self.log_test("GET /cart returns demo user cart", False,
+                        "Invalid response format", data)
+
+    def test_add_to_cart(self):
+        """Test POST /cart/add - adds item to correct store bucket"""
+        test_item = {
+            "user_id": "test-user-cart",
+            "store_id": "test-store-001",
+            "shop_domain": "test-store.myshopify.com",
+            "shopify_product_id": "12345",
+            "shopify_variant_id": "67890",
+            "product_title": "Test Product",
+            "variant_title": "Medium / Blue",
+            "variant_options": {"Size": "M", "Color": "Blue"},
+            "quantity": 2,
+            "unit_price": "29.99",
+            "currency": "USD"
+        }
+        
+        success, data = self.make_request('POST', '/cart/add', test_item)
+        
+        if success and isinstance(data, dict):
+            has_status = 'status' in data
+            has_item_id = 'item_id' in data
+            has_store_id = 'store_id' in data
+            
+            if has_status and has_item_id and has_store_id:
+                status = data.get('status')
+                store_id = data.get('store_id')
+                if status == 'added' and store_id == test_item['store_id']:
+                    self.log_test("POST /cart/add adds item to correct store", True,
+                                f"Item added to store {store_id}")
+                else:
+                    self.log_test("POST /cart/add adds item to correct store", False,
+                                f"Unexpected status or store_id: {status}, {store_id}", data)
+            else:
+                self.log_test("POST /cart/add adds item to correct store", False,
+                            "Missing required response fields", data)
+        else:
+            self.log_test("POST /cart/add adds item to correct store", False,
+                        "Invalid response format", data)
+
+    def test_update_cart_quantity(self):
+        """Test PUT /cart/quantity - store-scoped quantity update"""
+        # First add an item to update
+        test_item = {
+            "user_id": "test-user-qty",
+            "store_id": "test-store-qty",
+            "shop_domain": "test-qty.myshopify.com",
+            "shopify_product_id": "qty123",
+            "shopify_variant_id": "qty456",
+            "product_title": "Quantity Test Product",
+            "quantity": 1,
+            "unit_price": "19.99"
+        }
+        
+        add_success, add_data = self.make_request('POST', '/cart/add', test_item)
+        
+        if add_success and 'item_id' in add_data:
+            item_id = add_data['item_id']
+            
+            # Now update quantity
+            update_data = {
+                "user_id": "test-user-qty",
+                "store_id": "test-store-qty",
+                "item_id": item_id,
+                "quantity": 3
+            }
+            
+            success, data = self.make_request('PUT', '/cart/quantity', update_data)
+            
+            if success and isinstance(data, dict):
+                has_status = 'status' in data
+                has_store_id = 'store_id' in data
+                has_quantity = 'quantity' in data
+                
+                if has_status and has_store_id and has_quantity:
+                    status = data.get('status')
+                    quantity = data.get('quantity')
+                    if status == 'updated' and quantity == 3:
+                        self.log_test("PUT /cart/quantity updates item quantity", True,
+                                    f"Quantity updated to {quantity}")
+                    else:
+                        self.log_test("PUT /cart/quantity updates item quantity", False,
+                                    f"Unexpected status or quantity: {status}, {quantity}", data)
+                else:
+                    self.log_test("PUT /cart/quantity updates item quantity", False,
+                                "Missing required response fields", data)
+            else:
+                self.log_test("PUT /cart/quantity updates item quantity", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("PUT /cart/quantity updates item quantity", False,
+                        "Failed to add test item for quantity update", add_data)
+
+    def test_remove_store_from_cart(self):
+        """Test DELETE /cart/store - removes only that store's items"""
+        # First add items to a store
+        test_item = {
+            "user_id": "test-user-remove",
+            "store_id": "test-store-remove",
+            "shop_domain": "test-remove.myshopify.com",
+            "shopify_product_id": "remove123",
+            "shopify_variant_id": "remove456",
+            "product_title": "Remove Test Product",
+            "quantity": 1,
+            "unit_price": "15.99"
+        }
+        
+        add_success, add_data = self.make_request('POST', '/cart/add', test_item)
+        
+        if add_success:
+            # Now remove the store
+            remove_data = {
+                "user_id": "test-user-remove",
+                "store_id": "test-store-remove"
+            }
+            
+            success, data = self.make_request('DELETE', '/cart/store', remove_data)
+            
+            if success and isinstance(data, dict):
+                has_status = 'status' in data
+                has_store_id = 'store_id' in data
+                has_items_removed = 'items_removed' in data
+                
+                if has_status and has_store_id and has_items_removed:
+                    status = data.get('status')
+                    items_removed = data.get('items_removed')
+                    if status == 'removed' and items_removed >= 1:
+                        self.log_test("DELETE /cart/store removes store items", True,
+                                    f"Removed {items_removed} items from store")
+                    else:
+                        self.log_test("DELETE /cart/store removes store items", False,
+                                    f"Unexpected status or items_removed: {status}, {items_removed}", data)
+                else:
+                    self.log_test("DELETE /cart/store removes store items", False,
+                                "Missing required response fields", data)
+            else:
+                self.log_test("DELETE /cart/store removes store items", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("DELETE /cart/store removes store items", False,
+                        "Failed to add test item for store removal", add_data)
+
+    def test_clear_cart(self):
+        """Test DELETE /cart/clear - clears entire cart"""
+        success, data = self.make_request('DELETE', '/cart/clear?user_id=test-user-clear')
+        
+        if success and isinstance(data, dict):
+            has_status = 'status' in data
+            has_user_id = 'user_id' in data
+            
+            if has_status and has_user_id:
+                status = data.get('status')
+                if status == 'cleared':
+                    self.log_test("DELETE /cart/clear clears entire cart", True,
+                                f"Cart cleared successfully")
+                else:
+                    self.log_test("DELETE /cart/clear clears entire cart", False,
+                                f"Unexpected status: {status}", data)
+            else:
+                self.log_test("DELETE /cart/clear clears entire cart", False,
+                            "Missing required response fields", data)
+        else:
+            self.log_test("DELETE /cart/clear clears entire cart", False,
+                        "Invalid response format", data)
+
+    def test_create_cart_snapshot(self):
+        """Test POST /cart/snapshot - creates single-store snapshot"""
+        # First add an item to create a snapshot from
+        test_item = {
+            "user_id": "test-user-snapshot",
+            "store_id": "test-store-snapshot",
+            "shop_domain": "test-snapshot.myshopify.com",
+            "shopify_product_id": "snap123",
+            "shopify_variant_id": "snap456",
+            "product_title": "Snapshot Test Product",
+            "quantity": 2,
+            "unit_price": "25.99"
+        }
+        
+        add_success, add_data = self.make_request('POST', '/cart/add', test_item)
+        
+        if add_success:
+            # Now create snapshot
+            snapshot_data = {
+                "user_id": "test-user-snapshot",
+                "store_id": "test-store-snapshot"
+            }
+            
+            success, data = self.make_request('POST', '/cart/snapshot', snapshot_data)
+            
+            if success and isinstance(data, dict):
+                required_fields = ['snapshot_id', 'store_id', 'shop_domain', 'item_count', 'subtotal', 'status']
+                has_all_fields = all(field in data for field in required_fields)
+                
+                if has_all_fields:
+                    snapshot_id = data.get('snapshot_id')
+                    store_id = data.get('store_id')
+                    item_count = data.get('item_count')
+                    if store_id == test_item['store_id'] and item_count >= 1:
+                        self.log_test("POST /cart/snapshot creates single-store snapshot", True,
+                                    f"Snapshot {snapshot_id} created with {item_count} items")
+                        return snapshot_id  # Return for use in other tests
+                    else:
+                        self.log_test("POST /cart/snapshot creates single-store snapshot", False,
+                                    f"Incorrect store_id or item_count: {store_id}, {item_count}", data)
+                else:
+                    missing = [f for f in required_fields if f not in data]
+                    self.log_test("POST /cart/snapshot creates single-store snapshot", False,
+                                f"Missing fields: {missing}", data)
+            else:
+                self.log_test("POST /cart/snapshot creates single-store snapshot", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("POST /cart/snapshot creates single-store snapshot", False,
+                        "Failed to add test item for snapshot", add_data)
+        
+        return None
+
+    def test_get_cart_snapshot(self):
+        """Test GET /cart/snapshot/{id} - returns snapshot details"""
+        # Create a snapshot first
+        snapshot_id = self.test_create_cart_snapshot()
+        
+        if snapshot_id:
+            success, data = self.make_request('GET', f'/cart/snapshot/{snapshot_id}')
+            
+            if success and isinstance(data, dict):
+                required_fields = ['id', 'user_id', 'store_id', 'items', 'status']
+                has_all_fields = all(field in data for field in required_fields)
+                
+                if has_all_fields:
+                    items = data.get('items', [])
+                    status = data.get('status')
+                    if len(items) > 0 and status in ['pending', 'locked', 'expired']:
+                        self.log_test("GET /cart/snapshot/{id} returns snapshot details", True,
+                                    f"Snapshot has {len(items)} items, status: {status}")
+                    else:
+                        self.log_test("GET /cart/snapshot/{id} returns snapshot details", False,
+                                    f"Invalid items or status: {len(items)}, {status}", data)
+                else:
+                    missing = [f for f in required_fields if f not in data]
+                    self.log_test("GET /cart/snapshot/{id} returns snapshot details", False,
+                                f"Missing fields: {missing}", data)
+            else:
+                self.log_test("GET /cart/snapshot/{id} returns snapshot details", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("GET /cart/snapshot/{id} returns snapshot details", False,
+                        "No snapshot ID available for testing")
+
+    def test_list_cart_snapshots(self):
+        """Test GET /cart/snapshots - lists user's snapshots"""
+        success, data = self.make_request('GET', '/cart/snapshots?user_id=test-user-snapshot')
+        
+        if success and isinstance(data, dict):
+            has_snapshots = 'snapshots' in data
+            if has_snapshots:
+                snapshots = data.get('snapshots', [])
+                self.log_test("GET /cart/snapshots lists user snapshots", True,
+                            f"Found {len(snapshots)} snapshots")
+                
+                # Validate snapshot structure if snapshots exist
+                if len(snapshots) > 0:
+                    first_snapshot = snapshots[0]
+                    required_fields = ['id', 'user_id', 'store_id', 'status']
+                    has_all_fields = all(field in first_snapshot for field in required_fields)
+                    if has_all_fields:
+                        self.log_test("Snapshots have required structure", True,
+                                    f"Snapshot has all required fields")
+                    else:
+                        missing = [f for f in required_fields if f not in first_snapshot]
+                        self.log_test("Snapshots have required structure", False,
+                                    f"Missing fields: {missing}", first_snapshot)
+            else:
+                self.log_test("GET /cart/snapshots lists user snapshots", False,
+                            "Missing snapshots field", data)
+        else:
+            self.log_test("GET /cart/snapshots lists user snapshots", False,
+                        "Invalid response format", data)
+
+    def test_lock_cart_snapshot(self):
+        """Test PUT /cart/snapshot/{id}/lock - locks snapshot"""
+        # Create a snapshot first
+        snapshot_id = self.test_create_cart_snapshot()
+        
+        if snapshot_id:
+            success, data = self.make_request('PUT', f'/cart/snapshot/{snapshot_id}/lock')
+            
+            if success and isinstance(data, dict):
+                has_status = 'status' in data
+                has_snapshot_id = 'snapshot_id' in data
+                
+                if has_status and has_snapshot_id:
+                    status = data.get('status')
+                    returned_id = data.get('snapshot_id')
+                    if status == 'locked' and returned_id == snapshot_id:
+                        self.log_test("PUT /cart/snapshot/{id}/lock locks snapshot", True,
+                                    f"Snapshot {snapshot_id} locked successfully")
+                    else:
+                        self.log_test("PUT /cart/snapshot/{id}/lock locks snapshot", False,
+                                    f"Unexpected status or ID: {status}, {returned_id}", data)
+                else:
+                    self.log_test("PUT /cart/snapshot/{id}/lock locks snapshot", False,
+                                "Missing required response fields", data)
+            else:
+                self.log_test("PUT /cart/snapshot/{id}/lock locks snapshot", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("PUT /cart/snapshot/{id}/lock locks snapshot", False,
+                        "No snapshot ID available for testing")
+
     def run_all_tests(self):
         """Run all backend API tests"""
         print("🚀 Starting Shopify Integration Backend API Tests")
