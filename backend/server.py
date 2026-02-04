@@ -2777,6 +2777,523 @@ async def get_payment_history(user_id: str = Query(...), limit: int = Query(20))
     
     return {"transactions": transactions}
 
+# ============== SHOPIFY ORDER CREATION ENGINE ==============
+
+def generate_idempotency_key(payment_id: str, store_id: str) -> str:
+    """Generate idempotency key: payment_id + store_id
+    HARD RULE: This ensures exactly ONE order per store per payment"""
+    return hashlib.sha256(f"{payment_id}:{store_id}".encode()).hexdigest()[:32]
+
+async def log_order_action(
+    payment_id: str,
+    store_id: str,
+    thumb_order_id: str,
+    idempotency_key: str,
+    action: str,
+    shopify_order_id: Optional[str] = None,
+    error_message: Optional[str] = None,
+    error_details: Optional[Dict] = None
+):
+    """Log all order creation actions for debugging"""
+    log = OrderCreationLog(
+        payment_id=payment_id,
+        store_id=store_id,
+        thumb_order_id=thumb_order_id,
+        idempotency_key=idempotency_key,
+        action=action,
+        shopify_order_id=shopify_order_id,
+        error_message=error_message,
+        error_details=error_details
+    )
+    log_dict = log.model_dump()
+    log_dict["created_at"] = log_dict["created_at"].isoformat()
+    await db.order_creation_logs.insert_one(log_dict)
+    
+    if error_message:
+        logger.error(f"Order action [{action}] failed - payment_id={payment_id}, store_id={store_id}: {error_message}")
+    else:
+        logger.info(f"Order action [{action}] - payment_id={payment_id}, store_id={store_id}, shopify_order_id={shopify_order_id}")
+
+async def create_shopify_order(
+    shop_domain: str,
+    access_token: str,
+    line_items: List[Dict],
+    shipping_address: Dict,
+    shipping_cost: float,
+    shipping_label: str,
+    customer: CustomerInfo,
+    payment_id: str,
+    thumb_order_id: str,
+    order_total: float
+) -> Dict:
+    """Create a single Shopify order via Admin API
+    HARD RULE: This creates an order for exactly ONE store"""
+    
+    # Build Shopify order payload
+    shopify_line_items = []
+    for item in line_items:
+        shopify_line_items.append({
+            "variant_id": int(item.get("shopify_variant_id", 0)),
+            "quantity": item.get("quantity", 1),
+            "price": item.get("unit_price", "0.00"),
+            "title": item.get("product_title", "Product"),
+            "name": item.get("variant_title") or item.get("product_title", "Product")
+        })
+    
+    # Build shipping address for Shopify
+    shopify_shipping = {
+        "first_name": customer.first_name or "Customer",
+        "last_name": customer.last_name or "",
+        "address1": shipping_address.get("street") or "Address",
+        "city": shipping_address.get("city", "City"),
+        "province": shipping_address.get("state", ""),
+        "country": shipping_address.get("country", "US"),
+        "zip": shipping_address.get("postal_code", "00000"),
+        "phone": customer.phone or ""
+    }
+    
+    # Shopify order payload
+    order_payload = {
+        "order": {
+            "line_items": shopify_line_items,
+            "customer": {
+                "email": customer.email,
+                "first_name": customer.first_name or "",
+                "last_name": customer.last_name or ""
+            },
+            "email": customer.email,  # Required for order notifications
+            "phone": customer.phone or "",
+            "shipping_address": shopify_shipping,
+            "billing_address": shopify_shipping,
+            "shipping_lines": [{
+                "title": shipping_label,
+                "price": f"{shipping_cost:.2f}",
+                "code": "thumb_shipping"
+            }],
+            "financial_status": "paid",  # Mark as paid via external payment
+            "fulfillment_status": None,  # Unfulfilled
+            "tags": f"source:thumb, payment_id:{payment_id}, thumb_order_id:{thumb_order_id}",
+            "note": f"Order placed via Thumb Marketplace. Payment ID: {payment_id}",
+            "send_receipt": True,  # Trigger Shopify order notification
+            "send_fulfillment_receipt": True,  # Trigger shipping notifications
+            "transactions": [{
+                "kind": "sale",
+                "status": "success",
+                "amount": f"{order_total:.2f}",
+                "gateway": "Thumb Marketplace (Apple Pay / Google Pay)"
+            }]
+        }
+    }
+    
+    # Call Shopify Admin API
+    api_url = f"https://{shop_domain}/admin/api/{SHOPIFY_API_VERSION}/orders.json"
+    headers = {
+        "X-Shopify-Access-Token": access_token,
+        "Content-Type": "application/json"
+    }
+    
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(api_url, headers=headers, json=order_payload)
+        
+        if response.status_code == 201:
+            order_data = response.json().get("order", {})
+            return {
+                "success": True,
+                "shopify_order_id": str(order_data.get("id", "")),
+                "shopify_order_number": str(order_data.get("order_number", "")),
+                "shopify_order_name": order_data.get("name", ""),
+                "shopify_created_at": order_data.get("created_at")
+            }
+        else:
+            error_body = response.text
+            try:
+                error_json = response.json()
+                error_body = json.dumps(error_json)
+            except:
+                pass
+            return {
+                "success": False,
+                "error": f"Shopify API error ({response.status_code}): {error_body}"
+            }
+
+async def create_order_for_store(
+    payment_id: str,
+    checkout_session_id: str,
+    snapshot: Dict,
+    customer: CustomerInfo
+) -> Dict:
+    """Create Thumb order and corresponding Shopify order for ONE store
+    HARD RULE: This is idempotent per payment_id + store_id"""
+    
+    store_id = snapshot["store_id"]
+    shop_domain = snapshot["shop_domain"]
+    idempotency_key = generate_idempotency_key(payment_id, store_id)
+    
+    # Check for existing order (idempotency)
+    existing_order = await db.thumb_orders.find_one(
+        {"idempotency_key": idempotency_key},
+        {"_id": 0}
+    )
+    
+    if existing_order:
+        if existing_order.get("status") == OrderStatus.CREATED:
+            logger.info(f"Order already exists for payment_id={payment_id}, store_id={store_id}")
+            return {
+                "success": True,
+                "thumb_order_id": existing_order["id"],
+                "shopify_order_id": existing_order.get("shopify_order_id"),
+                "already_existed": True
+            }
+        elif existing_order.get("status") == OrderStatus.FAILED:
+            # Allow retry for failed orders
+            logger.info(f"Retrying failed order for payment_id={payment_id}, store_id={store_id}")
+    
+    # Get shop credentials
+    shop_doc = await db.shops.find_one({"shop_domain": shop_domain}, {"_id": 0})
+    if not shop_doc:
+        error_msg = f"Shop not found: {shop_domain}"
+        await log_order_action(payment_id, store_id, "", idempotency_key, "failure", error_message=error_msg)
+        return {"success": False, "error": error_msg}
+    
+    access_token = shop_doc.get("access_token")
+    if not access_token:
+        error_msg = f"No access token for shop: {shop_domain}"
+        await log_order_action(payment_id, store_id, "", idempotency_key, "failure", error_message=error_msg)
+        return {"success": False, "error": error_msg}
+    
+    # Extract data from snapshot
+    line_items = snapshot.get("items", [])
+    shipping_address = snapshot.get("shipping_address", {})
+    shipping_cost = float(snapshot.get("shipping_cost", "0"))
+    shipping_label = snapshot.get("shipping_label", "Standard Shipping")
+    order_subtotal = snapshot.get("subtotal", "0.00")
+    order_total = float(snapshot.get("total", "0"))
+    
+    # Create ThumbOrder record
+    thumb_order = ThumbOrder(
+        payment_id=payment_id,
+        checkout_session_id=checkout_session_id,
+        store_id=store_id,
+        shop_domain=shop_domain,
+        order_subtotal=order_subtotal,
+        shipping_amount=f"{shipping_cost:.2f}",
+        order_total=f"{order_total:.2f}",
+        currency=snapshot.get("currency", "USD"),
+        line_items=line_items,
+        item_count=snapshot.get("item_count", len(line_items)),
+        customer_email=customer.email,
+        customer_name=f"{customer.first_name or ''} {customer.last_name or ''}".strip() or None,
+        customer_phone=customer.phone,
+        shipping_address=shipping_address,
+        shipping_method=snapshot.get("shipping_method"),
+        shipping_label=shipping_label,
+        idempotency_key=idempotency_key,
+        status=OrderStatus.PENDING
+    )
+    
+    thumb_order_id = thumb_order.id
+    
+    # Log order creation attempt
+    await log_order_action(payment_id, store_id, thumb_order_id, idempotency_key, "create")
+    
+    # Try to create Shopify order
+    try:
+        shopify_result = await create_shopify_order(
+            shop_domain=shop_domain,
+            access_token=access_token,
+            line_items=line_items,
+            shipping_address=shipping_address,
+            shipping_cost=shipping_cost,
+            shipping_label=shipping_label,
+            customer=customer,
+            payment_id=payment_id,
+            thumb_order_id=thumb_order_id,
+            order_total=order_total
+        )
+        
+        if shopify_result.get("success"):
+            # Update order with Shopify details
+            thumb_order.shopify_order_id = shopify_result["shopify_order_id"]
+            thumb_order.shopify_order_number = shopify_result.get("shopify_order_number")
+            thumb_order.shopify_order_name = shopify_result.get("shopify_order_name")
+            thumb_order.status = OrderStatus.CREATED
+            thumb_order.shopify_created_at = datetime.now(timezone.utc)
+            
+            await log_order_action(
+                payment_id, store_id, thumb_order_id, idempotency_key, "success",
+                shopify_order_id=thumb_order.shopify_order_id
+            )
+        else:
+            # Mark as failed
+            thumb_order.status = OrderStatus.FAILED
+            thumb_order.error_message = shopify_result.get("error", "Unknown error")
+            thumb_order.error_count = 1
+            thumb_order.last_error_at = datetime.now(timezone.utc)
+            
+            await log_order_action(
+                payment_id, store_id, thumb_order_id, idempotency_key, "failure",
+                error_message=thumb_order.error_message
+            )
+            
+    except Exception as e:
+        thumb_order.status = OrderStatus.FAILED
+        thumb_order.error_message = str(e)
+        thumb_order.error_count = 1
+        thumb_order.last_error_at = datetime.now(timezone.utc)
+        
+        await log_order_action(
+            payment_id, store_id, thumb_order_id, idempotency_key, "failure",
+            error_message=str(e),
+            error_details={"exception_type": type(e).__name__}
+        )
+    
+    # Save or update ThumbOrder
+    thumb_order_dict = thumb_order.model_dump()
+    thumb_order_dict["created_at"] = thumb_order_dict["created_at"].isoformat()
+    thumb_order_dict["updated_at"] = thumb_order_dict["updated_at"].isoformat()
+    if thumb_order_dict.get("last_error_at"):
+        thumb_order_dict["last_error_at"] = thumb_order_dict["last_error_at"].isoformat()
+    if thumb_order_dict.get("shopify_created_at"):
+        thumb_order_dict["shopify_created_at"] = thumb_order_dict["shopify_created_at"].isoformat()
+    
+    if existing_order:
+        await db.thumb_orders.update_one(
+            {"idempotency_key": idempotency_key},
+            {"$set": thumb_order_dict}
+        )
+    else:
+        await db.thumb_orders.insert_one(thumb_order_dict)
+    
+    return {
+        "success": thumb_order.status == OrderStatus.CREATED,
+        "thumb_order_id": thumb_order_id,
+        "shopify_order_id": thumb_order.shopify_order_id,
+        "shopify_order_name": thumb_order.shopify_order_name,
+        "store_id": store_id,
+        "shop_domain": shop_domain,
+        "error": thumb_order.error_message if thumb_order.status == OrderStatus.FAILED else None
+    }
+
+# ============== ORDER API ENDPOINTS ==============
+
+@api_router.post("/orders/create")
+async def create_orders_from_payment(request: CreateOrdersRequest):
+    """Fan out Shopify orders from a confirmed payment
+    HARD RULE: ONE payment_id maps to MANY Shopify orders (one per store)
+    HARD RULE: Failure in one store does NOT affect others"""
+    
+    # Get payment transaction
+    transaction = await db.payment_transactions.find_one(
+        {"stripe_payment_intent_id": request.payment_id},
+        {"_id": 0}
+    )
+    
+    if not transaction:
+        raise HTTPException(status_code=404, detail="Payment not found")
+    
+    if transaction.get("payment_status") != "paid":
+        raise HTTPException(status_code=400, detail="Payment not confirmed")
+    
+    # Get checkout session
+    checkout_session_id = transaction.get("checkout_session_id")
+    session = await db.checkout_sessions.find_one(
+        {"id": checkout_session_id},
+        {"_id": 0}
+    )
+    
+    if not session:
+        raise HTTPException(status_code=404, detail="Checkout session not found")
+    
+    # Get all snapshots for this checkout
+    snapshot_ids = session.get("snapshot_ids", [])
+    snapshots = await db.cart_snapshots.find(
+        {"id": {"$in": snapshot_ids}},
+        {"_id": 0}
+    ).to_list(100)
+    
+    if not snapshots:
+        raise HTTPException(status_code=400, detail="No order snapshots found")
+    
+    # Create orders for each store INDEPENDENTLY
+    # HARD RULE: Failure in one store does NOT affect others
+    results = []
+    successful_orders = 0
+    failed_orders = 0
+    
+    for snapshot in snapshots:
+        result = await create_order_for_store(
+            payment_id=request.payment_id,
+            checkout_session_id=checkout_session_id,
+            snapshot=snapshot,
+            customer=request.customer
+        )
+        
+        results.append(result)
+        
+        if result.get("success"):
+            successful_orders += 1
+        else:
+            failed_orders += 1
+    
+    logger.info(f"Order fan-out complete for payment_id={request.payment_id}: {successful_orders} success, {failed_orders} failed")
+    
+    return {
+        "payment_id": request.payment_id,
+        "total_stores": len(snapshots),
+        "successful_orders": successful_orders,
+        "failed_orders": failed_orders,
+        "orders": results
+    }
+
+@api_router.post("/orders/retry")
+async def retry_failed_order(request: RetryOrderRequest):
+    """Retry a failed order creation
+    HARD RULE: Uses same idempotency key, so safe to retry"""
+    
+    # Get existing order
+    existing_order = await db.thumb_orders.find_one(
+        {"id": request.thumb_order_id},
+        {"_id": 0}
+    )
+    
+    if not existing_order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    
+    if existing_order.get("status") == OrderStatus.CREATED:
+        return {"status": "already_created", "shopify_order_id": existing_order.get("shopify_order_id")}
+    
+    # Get payment transaction
+    transaction = await db.payment_transactions.find_one(
+        {"stripe_payment_intent_id": existing_order["payment_id"]},
+        {"_id": 0}
+    )
+    
+    if not transaction:
+        raise HTTPException(status_code=400, detail="Payment transaction not found")
+    
+    # Get snapshot
+    checkout_session_id = existing_order["checkout_session_id"]
+    session = await db.checkout_sessions.find_one({"id": checkout_session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=400, detail="Checkout session not found")
+    
+    # Find matching snapshot
+    snapshot_ids = session.get("snapshot_ids", [])
+    snapshot = await db.cart_snapshots.find_one(
+        {"id": {"$in": snapshot_ids}, "store_id": existing_order["store_id"]},
+        {"_id": 0}
+    )
+    
+    if not snapshot:
+        raise HTTPException(status_code=400, detail="Order snapshot not found")
+    
+    # Retry order creation
+    customer = CustomerInfo(
+        email=existing_order["customer_email"],
+        first_name=existing_order.get("customer_name", "").split()[0] if existing_order.get("customer_name") else None,
+        last_name=" ".join(existing_order.get("customer_name", "").split()[1:]) if existing_order.get("customer_name") else None,
+        phone=existing_order.get("customer_phone")
+    )
+    
+    result = await create_order_for_store(
+        payment_id=existing_order["payment_id"],
+        checkout_session_id=checkout_session_id,
+        snapshot=snapshot,
+        customer=customer
+    )
+    
+    return result
+
+@api_router.get("/orders/by-payment/{payment_id}")
+async def get_orders_by_payment(payment_id: str):
+    """Get all Thumb orders for a payment
+    HARD RULE: ONE payment maps to MANY orders"""
+    
+    orders = await db.thumb_orders.find(
+        {"payment_id": payment_id},
+        {"_id": 0}
+    ).to_list(100)
+    
+    return {
+        "payment_id": payment_id,
+        "order_count": len(orders),
+        "orders": orders
+    }
+
+@api_router.get("/orders/{thumb_order_id}")
+async def get_order(thumb_order_id: str):
+    """Get a single Thumb order"""
+    
+    order = await db.thumb_orders.find_one(
+        {"id": thumb_order_id},
+        {"_id": 0}
+    )
+    
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    
+    return order
+
+@api_router.get("/orders/by-store/{store_id}")
+async def get_orders_by_store(store_id: str, limit: int = Query(50)):
+    """Get orders for a specific store"""
+    
+    orders = await db.thumb_orders.find(
+        {"store_id": store_id},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit).to_list(limit)
+    
+    return {
+        "store_id": store_id,
+        "order_count": len(orders),
+        "orders": orders
+    }
+
+@api_router.get("/orders/logs/{payment_id}")
+async def get_order_creation_logs(payment_id: str):
+    """Get order creation logs for debugging"""
+    
+    logs = await db.order_creation_logs.find(
+        {"payment_id": payment_id},
+        {"_id": 0}
+    ).sort("created_at", -1).to_list(100)
+    
+    return {"payment_id": payment_id, "logs": logs}
+
+@api_router.get("/orders/failed")
+async def get_failed_orders(limit: int = Query(50)):
+    """Get all failed orders for admin review"""
+    
+    orders = await db.thumb_orders.find(
+        {"status": OrderStatus.FAILED},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit).to_list(limit)
+    
+    return {
+        "failed_count": len(orders),
+        "orders": orders
+    }
+
+@api_router.put("/orders/{thumb_order_id}/fulfillment")
+async def update_fulfillment_status(
+    thumb_order_id: str,
+    fulfillment_status: FulfillmentStatus = Query(...)
+):
+    """Update fulfillment status of an order"""
+    
+    result = await db.thumb_orders.update_one(
+        {"id": thumb_order_id},
+        {"$set": {
+            "fulfillment_status": fulfillment_status,
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }}
+    )
+    
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Order not found")
+    
+    return {"status": "updated", "fulfillment_status": fulfillment_status}
+
 # Include the router in the main app
 app.include_router(api_router)
 
