@@ -1140,6 +1140,34 @@ class ShopifyIntegrationTester:
 
     def test_create_checkout_session(self):
         """Test POST /checkout/create - creates session with locked snapshots"""
+        # First add some items to demo user's cart
+        demo_items = [
+            {
+                "user_id": "demo-user-001",
+                "store_id": "alpha-fashion-store",
+                "shop_domain": "alpha-fashion.myshopify.com",
+                "shopify_product_id": "demo123",
+                "shopify_variant_id": "demo456",
+                "product_title": "Demo Fashion Item",
+                "quantity": 2,
+                "unit_price": "49.99"
+            },
+            {
+                "user_id": "demo-user-001",
+                "store_id": "beta-electronics-store",
+                "shop_domain": "beta-electronics.myshopify.com",
+                "shopify_product_id": "demo789",
+                "shopify_variant_id": "demo012",
+                "product_title": "Demo Electronics Item",
+                "quantity": 1,
+                "unit_price": "129.99"
+            }
+        ]
+        
+        # Add items to cart
+        for item in demo_items:
+            self.make_request('POST', '/cart/add', item)
+        
         checkout_request = {
             "user_id": "demo-user-001",
             "shipping_address": {
