@@ -26,7 +26,9 @@ import {
   Trash2,
   Store,
   Copy,
-  Lock
+  Lock,
+  Truck,
+  MapPin
 } from "lucide-react";
 
 // Shadcn UI Components
