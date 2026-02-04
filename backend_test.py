@@ -1147,6 +1147,22 @@ class ShopifyIntegrationTester:
         self.test_list_cart_snapshots()
         self.test_lock_cart_snapshot()
         
+        print("\n" + "=" * 60)
+        print("🚚 Starting Per-Store Shipping API Tests")
+        print("=" * 60)
+        
+        # Test Shipping endpoints
+        self.test_get_shipping_methods()
+        self.test_get_shipping_zones()
+        self.test_set_shipping_config()
+        self.test_get_shipping_config()
+        self.test_get_shipping_config_default()
+        self.test_calculate_shipping_single_store()
+        self.test_calculate_shipping_all_stores()
+        self.test_lock_shipping_to_snapshot()
+        self.test_shipping_free_threshold()
+        self.test_shipping_weight_surcharge()
+        
         # Print summary
         print("=" * 60)
         print(f"📊 Test Summary: {self.tests_passed}/{self.tests_run} tests passed")
