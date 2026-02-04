@@ -683,7 +683,7 @@ class ShopifyIntegrationTester:
         print(f"Testing against: {self.base_url}")
         print("=" * 60)
         
-        # Test all endpoints
+        # Test Shopify endpoints
         self.test_root_endpoint()
         self.test_shopify_status()
         self.test_shopify_connect_no_credentials()
@@ -697,6 +697,22 @@ class ShopifyIntegrationTester:
         self.test_activity_endpoint()
         self.test_disconnect_endpoint()
         self.test_shops_endpoint()
+        
+        print("\n" + "=" * 60)
+        print("🛒 Starting Multi-Store Cart API Tests")
+        print("=" * 60)
+        
+        # Test Cart endpoints
+        self.test_get_cart_empty()
+        self.test_get_cart_with_demo_user()
+        self.test_add_to_cart()
+        self.test_update_cart_quantity()
+        self.test_remove_store_from_cart()
+        self.test_clear_cart()
+        self.test_create_cart_snapshot()
+        self.test_get_cart_snapshot()
+        self.test_list_cart_snapshots()
+        self.test_lock_cart_snapshot()
         
         # Print summary
         print("=" * 60)
