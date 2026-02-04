@@ -1345,6 +1345,12 @@ async def receive_webhook(request: Request, background_tasks: BackgroundTasks):
         await process_inventory_webhook(shop_id, payload)
     elif topic == "collections/update":
         await process_collection_webhook(shop_id, payload)
+    elif topic == "refunds/create":
+        await process_refund_webhook(shop_id, shop_domain, payload, background_tasks)
+    elif topic == "orders/updated":
+        await process_order_updated_webhook(shop_id, shop_domain, payload)
+    elif topic == "fulfillments/create":
+        await process_fulfillment_webhook(shop_id, shop_domain, payload)
     
     # Mark as processed
     await db.webhook_events.update_one(
