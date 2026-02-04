@@ -164,3 +164,73 @@ Added multi-store cart system with strict store boundary enforcement for marketp
 - Payment processing
 - Shipping calculation
 - Shopify order creation
+
+---
+
+## Per-Store Shipping Calculation Engine (2026-02-04)
+
+### Overview
+Added per-store shipping calculation engine with zone-based pricing for marketplace compliance.
+
+### Hard Rules Enforced
+1. ✅ Shipping calculated PER STORE, never globally
+2. ✅ Shipping calculated before payment
+3. ✅ Shipping cost IMMUTABLE once locked to snapshot
+4. ✅ Shipping values persisted in checkout snapshot
+
+### Shipping API Endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| /api/shipping/methods | GET | Available shipping methods |
+| /api/shipping/zones | GET | Zone definitions & default rates |
+| /api/shipping/config | POST | Set store shipping config |
+| /api/shipping/config/{store_id} | GET | Get store shipping config |
+| /api/shipping/calculate | POST | Calculate shipping for ONE store |
+| /api/shipping/calculate-all | POST | Calculate for ALL stores separately |
+| /api/shipping/lock-to-snapshot | POST | Lock shipping to snapshot (immutable) |
+
+### Shipping Features
+- **Zone-Based Pricing**: Local < Regional < National < International
+- **Shipping Methods**: Standard, Express, Overnight
+- **Free Shipping**: Automatic when order > $100 (configurable per store)
+- **Weight Surcharge**: $1.50/kg for items over 2kg base weight
+- **Flat Rate Option**: Optional per-store flat rate override
+
+### Zone Determination
+- **Local**: Same city/metro area (postal prefix match)
+- **Regional**: Same state or region (US regions mapped)
+- **National**: Same country, different regions
+- **International**: Different countries
+
+### Default Rates (USD)
+| Zone | Standard | Express | Overnight |
+|------|----------|---------|-----------|
+| Local | $5.99 | $12.99 | $24.99 |
+| Regional | $8.99 | $18.99 | $34.99 |
+| National | $12.99 | $24.99 | $49.99 |
+| International | $29.99 | $59.99 | $99.99 |
+
+### Cart UI Shipping Features
+- Shipping address form (City, State, ZIP)
+- Shipping method selector
+- Per-store shipping cost display
+- Free shipping indicator with reason
+- Estimated delivery days
+- Combined order summary
+
+### Snapshot Shipping Fields
+- shipping_address
+- shipping_cost (immutable once calculated)
+- shipping_label
+- shipping_zone
+- shipping_method
+- total_weight
+- total (subtotal + shipping)
+- shipping_calculated (boolean flag)
+
+### Not Implemented (Out of Scope)
+- Shopify carrier APIs
+- Real-time carrier rate queries
+- Address validation
+- Checkout UI
+- Payment processing
