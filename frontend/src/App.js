@@ -1495,6 +1495,26 @@ const CartPage = () => {
                           <span>{formatPrice(shippingData.summary.combined_total)}</span>
                         </div>
                       </div>
+                      
+                      {/* Checkout Button */}
+                      <Button
+                        className="w-full mt-4 btn-shopify h-12 text-base"
+                        onClick={() => navigate('/checkout', { 
+                          state: { 
+                            shippingAddress, 
+                            shippingMethod: selectedMethod 
+                          }
+                        })}
+                        data-testid="proceed-to-checkout-btn"
+                      >
+                        <Wallet className="w-5 h-5 mr-2" />
+                        Proceed to Checkout
+                      </Button>
+                      
+                      <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground mt-2">
+                        <Shield className="w-3 h-3" />
+                        <span>Secure checkout with Apple Pay & Google Pay</span>
+                      </div>
                     </div>
                   )}
 
