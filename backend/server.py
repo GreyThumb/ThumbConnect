@@ -1753,6 +1753,472 @@ async def expire_cart_snapshot(snapshot_id: str):
     
     return {"status": "expired", "snapshot_id": snapshot_id}
 
+# ============== SHIPPING CALCULATION ENGINE ==============
+
+# Default zone rates (used when store has no custom config)
+DEFAULT_ZONE_RATES = {
+    "local": {"standard": 5.99, "express": 12.99, "overnight": 24.99, "free": 0.0},
+    "regional": {"standard": 8.99, "express": 18.99, "overnight": 34.99, "free": 0.0},
+    "national": {"standard": 12.99, "express": 24.99, "overnight": 49.99, "free": 0.0},
+    "international": {"standard": 29.99, "express": 59.99, "overnight": 99.99, "free": 0.0}
+}
+
+# Estimated delivery days by zone and method
+DELIVERY_ESTIMATES = {
+    "local": {"standard": "2-3 days", "express": "1-2 days", "overnight": "Next day", "free": "3-5 days"},
+    "regional": {"standard": "3-5 days", "express": "2-3 days", "overnight": "Next day", "free": "5-7 days"},
+    "national": {"standard": "5-7 days", "express": "3-4 days", "overnight": "1-2 days", "free": "7-10 days"},
+    "international": {"standard": "10-15 days", "express": "5-7 days", "overnight": "3-5 days", "free": "15-21 days"}
+}
+
+# US State to Region mapping for zone calculation
+US_REGIONS = {
+    "northeast": ["CT", "ME", "MA", "NH", "NJ", "NY", "PA", "RI", "VT"],
+    "southeast": ["AL", "AR", "FL", "GA", "KY", "LA", "MS", "NC", "SC", "TN", "VA", "WV"],
+    "midwest": ["IL", "IN", "IA", "KS", "MI", "MN", "MO", "NE", "ND", "OH", "SD", "WI"],
+    "southwest": ["AZ", "NM", "OK", "TX"],
+    "west": ["AK", "CA", "CO", "HI", "ID", "MT", "NV", "OR", "UT", "WA", "WY"]
+}
+
+def get_state_region(state_code: str) -> str:
+    """Get region for a US state"""
+    state_upper = state_code.upper() if state_code else ""
+    for region, states in US_REGIONS.items():
+        if state_upper in states:
+            return region
+    return "unknown"
+
+def determine_shipping_zone(
+    ship_from_postal: str,
+    ship_from_state: Optional[str],
+    ship_from_country: str,
+    ship_to_postal: str,
+    ship_to_state: Optional[str],
+    ship_to_country: str
+) -> ShippingZone:
+    """Determine shipping zone based on origin and destination"""
+    
+    # International shipping
+    if ship_from_country.upper() != ship_to_country.upper():
+        return ShippingZone.INTERNATIONAL
+    
+    # Same country - check state/region
+    if ship_from_state and ship_to_state:
+        # Same state = local
+        if ship_from_state.upper() == ship_to_state.upper():
+            # Check postal code prefix for truly local
+            if ship_from_postal[:3] == ship_to_postal[:3]:
+                return ShippingZone.LOCAL
+            return ShippingZone.LOCAL
+        
+        # Same region = regional
+        from_region = get_state_region(ship_from_state)
+        to_region = get_state_region(ship_to_state)
+        if from_region == to_region and from_region != "unknown":
+            return ShippingZone.REGIONAL
+    
+    # Different regions or no state info = national
+    return ShippingZone.NATIONAL
+
+def calculate_total_weight(items: List[Dict], default_weight: float = 0.5) -> float:
+    """Calculate total weight from cart items"""
+    total = 0.0
+    for item in items:
+        weight = item.get("weight") or default_weight
+        quantity = item.get("quantity", 1)
+        total += weight * quantity
+    return round(total, 2)
+
+async def get_store_shipping_config(store_id: str) -> Optional[Dict]:
+    """Get store's shipping configuration"""
+    config = await db.shipping_configs.find_one({"store_id": store_id}, {"_id": 0})
+    return config
+
+async def calculate_store_shipping(
+    store_id: str,
+    shop_domain: str,
+    items: List[Dict],
+    subtotal: float,
+    shipping_address: Address,
+    shipping_method: ShippingMethod
+) -> ShippingCalculation:
+    """Calculate shipping for a single store - NEVER mix stores"""
+    
+    # Get store shipping config (or use defaults)
+    config = await get_store_shipping_config(store_id)
+    
+    if config:
+        ship_from_postal = config.get("ship_from_postal_code", "10001")
+        ship_from_state = config.get("ship_from_state")
+        ship_from_country = config.get("ship_from_country", "US")
+        zone_rates = config.get("zone_rates", DEFAULT_ZONE_RATES)
+        weight_surcharge = config.get("weight_surcharge_per_unit", 1.50)
+        free_threshold = config.get("free_shipping_threshold", 0.0)
+        flat_rate = config.get("flat_rate")
+    else:
+        # Default config for stores without custom shipping
+        ship_from_postal = "10001"  # Default NYC
+        ship_from_state = "NY"
+        ship_from_country = "US"
+        zone_rates = DEFAULT_ZONE_RATES
+        weight_surcharge = 1.50
+        free_threshold = 100.0  # Default $100 free shipping
+        flat_rate = None
+    
+    # Determine shipping zone
+    zone = determine_shipping_zone(
+        ship_from_postal, ship_from_state, ship_from_country,
+        shipping_address.postal_code, shipping_address.state, shipping_address.country_code
+    )
+    
+    # Calculate total weight
+    total_weight = calculate_total_weight(items)
+    
+    # Check for free shipping
+    is_free = False
+    free_reason = None
+    
+    if shipping_method == ShippingMethod.FREE:
+        is_free = True
+        free_reason = "Free shipping selected"
+    elif free_threshold > 0 and subtotal >= free_threshold:
+        is_free = True
+        free_reason = f"Order over ${free_threshold:.2f}"
+    
+    # Calculate base cost
+    if is_free:
+        base_cost = 0.0
+        method_to_use = ShippingMethod.FREE
+    elif flat_rate is not None:
+        base_cost = flat_rate
+        method_to_use = shipping_method
+    else:
+        zone_key = zone.value
+        method_key = shipping_method.value
+        base_cost = zone_rates.get(zone_key, {}).get(method_key, 12.99)
+        method_to_use = shipping_method
+    
+    # Calculate weight surcharge (only for non-free shipping)
+    weight_surcharge_total = 0.0
+    if not is_free and total_weight > 2.0:  # Surcharge for weight over 2kg
+        extra_weight = total_weight - 2.0
+        weight_surcharge_total = round(extra_weight * weight_surcharge, 2)
+    
+    # Total shipping cost
+    total_shipping = round(base_cost + weight_surcharge_total, 2)
+    
+    # Generate shipping label
+    if is_free:
+        label = "Free Shipping"
+    elif flat_rate is not None:
+        label = "Flat Rate Shipping"
+    else:
+        method_labels = {
+            "standard": "Standard Shipping",
+            "express": "Express Shipping",
+            "overnight": "Overnight Shipping"
+        }
+        label = method_labels.get(method_to_use.value, "Shipping")
+    
+    # Get estimated delivery
+    zone_key = zone.value
+    method_key = method_to_use.value if not is_free else "free"
+    estimated_days = DELIVERY_ESTIMATES.get(zone_key, {}).get(method_key, "5-10 days")
+    
+    return ShippingCalculation(
+        store_id=store_id,
+        shop_domain=shop_domain,
+        shipping_zone=zone,
+        shipping_method=method_to_use,
+        base_cost=base_cost,
+        weight_surcharge=weight_surcharge_total,
+        total_shipping_cost=total_shipping,
+        shipping_label=label,
+        estimated_days=estimated_days,
+        is_free_shipping=is_free,
+        free_shipping_reason=free_reason
+    )
+
+# ============== SHIPPING API ENDPOINTS ==============
+
+@api_router.post("/shipping/config")
+async def set_store_shipping_config(request: SetStoreShippingConfigRequest):
+    """Set shipping configuration for a store"""
+    config = StoreShippingConfig(
+        store_id=request.store_id,
+        shop_domain=request.shop_domain,
+        ship_from_city=request.ship_from_city,
+        ship_from_state=request.ship_from_state,
+        ship_from_postal_code=request.ship_from_postal_code,
+        ship_from_country=request.ship_from_country,
+        ship_from_country_code=request.ship_from_country_code,
+        zone_rates=request.zone_rates or DEFAULT_ZONE_RATES,
+        weight_surcharge_per_unit=request.weight_surcharge_per_unit,
+        weight_unit=request.weight_unit,
+        free_shipping_threshold=request.free_shipping_threshold,
+        flat_rate=request.flat_rate
+    )
+    
+    config_dict = config.model_dump()
+    
+    await db.shipping_configs.update_one(
+        {"store_id": request.store_id},
+        {"$set": config_dict},
+        upsert=True
+    )
+    
+    logger.info(f"Updated shipping config for store {request.store_id}")
+    
+    return {"status": "updated", "store_id": request.store_id}
+
+@api_router.get("/shipping/config/{store_id}")
+async def get_shipping_config(store_id: str):
+    """Get shipping configuration for a store"""
+    config = await db.shipping_configs.find_one({"store_id": store_id}, {"_id": 0})
+    if not config:
+        # Return default config
+        return {
+            "store_id": store_id,
+            "is_default": True,
+            "ship_from_city": "New York",
+            "ship_from_state": "NY",
+            "ship_from_postal_code": "10001",
+            "ship_from_country": "US",
+            "zone_rates": DEFAULT_ZONE_RATES,
+            "weight_surcharge_per_unit": 1.50,
+            "free_shipping_threshold": 100.0
+        }
+    return config
+
+@api_router.post("/shipping/calculate")
+async def calculate_shipping(request: CalculateShippingRequest):
+    """Calculate shipping for a SINGLE store's cart items
+    HARD RULE: Shipping is calculated PER STORE, never globally"""
+    
+    # Get user's cart
+    cart = await db.carts.find_one({"user_id": request.user_id}, {"_id": 0})
+    if not cart:
+        raise HTTPException(status_code=404, detail="Cart not found")
+    
+    stores = cart.get("stores", {})
+    if request.store_id not in stores:
+        raise HTTPException(status_code=404, detail="Store not found in cart")
+    
+    store_data = stores[request.store_id]
+    items = store_data.get("items", [])
+    
+    if not items:
+        raise HTTPException(status_code=400, detail="No items in store cart")
+    
+    # Calculate subtotal
+    subtotal = sum(float(item["unit_price"]) * item["quantity"] for item in items)
+    
+    # Calculate shipping for this store only
+    shipping = await calculate_store_shipping(
+        store_id=request.store_id,
+        shop_domain=store_data.get("shop_domain", ""),
+        items=items,
+        subtotal=subtotal,
+        shipping_address=request.shipping_address,
+        shipping_method=request.shipping_method
+    )
+    
+    # Build response with totals
+    total_weight = calculate_total_weight(items)
+    total = round(subtotal + shipping.total_shipping_cost, 2)
+    
+    return {
+        "store_id": request.store_id,
+        "shop_domain": store_data.get("shop_domain", ""),
+        "subtotal": f"{subtotal:.2f}",
+        "shipping": {
+            "cost": f"{shipping.total_shipping_cost:.2f}",
+            "label": shipping.shipping_label,
+            "zone": shipping.shipping_zone.value,
+            "method": shipping.shipping_method.value,
+            "base_cost": f"{shipping.base_cost:.2f}",
+            "weight_surcharge": f"{shipping.weight_surcharge:.2f}",
+            "estimated_days": shipping.estimated_days,
+            "is_free": shipping.is_free_shipping,
+            "free_reason": shipping.free_shipping_reason
+        },
+        "total_weight": total_weight,
+        "total": f"{total:.2f}",
+        "currency": store_data.get("currency", "USD"),
+        "item_count": sum(item["quantity"] for item in items)
+    }
+
+@api_router.post("/shipping/calculate-all")
+async def calculate_all_shipping(request: CalculateAllShippingRequest):
+    """Calculate shipping for ALL stores in cart - each store calculated separately
+    HARD RULE: Each store's shipping is independent, never combined"""
+    
+    # Get user's cart
+    cart = await db.carts.find_one({"user_id": request.user_id}, {"_id": 0})
+    if not cart:
+        raise HTTPException(status_code=404, detail="Cart not found")
+    
+    stores = cart.get("stores", {})
+    if not stores:
+        raise HTTPException(status_code=400, detail="Cart is empty")
+    
+    # Calculate shipping for each store INDEPENDENTLY
+    store_calculations = []
+    grand_subtotal = 0.0
+    grand_shipping = 0.0
+    grand_total = 0.0
+    total_items = 0
+    
+    for store_id, store_data in stores.items():
+        items = store_data.get("items", [])
+        if not items:
+            continue
+        
+        # Calculate subtotal for this store
+        subtotal = sum(float(item["unit_price"]) * item["quantity"] for item in items)
+        item_count = sum(item["quantity"] for item in items)
+        
+        # Calculate shipping for this store ONLY
+        shipping = await calculate_store_shipping(
+            store_id=store_id,
+            shop_domain=store_data.get("shop_domain", ""),
+            items=items,
+            subtotal=subtotal,
+            shipping_address=request.shipping_address,
+            shipping_method=request.shipping_method
+        )
+        
+        total_weight = calculate_total_weight(items)
+        store_total = round(subtotal + shipping.total_shipping_cost, 2)
+        
+        store_calculations.append({
+            "store_id": store_id,
+            "shop_domain": store_data.get("shop_domain", ""),
+            "subtotal": f"{subtotal:.2f}",
+            "shipping_cost": f"{shipping.total_shipping_cost:.2f}",
+            "shipping_label": shipping.shipping_label,
+            "shipping_zone": shipping.shipping_zone.value,
+            "shipping_method": shipping.shipping_method.value,
+            "estimated_days": shipping.estimated_days,
+            "is_free_shipping": shipping.is_free_shipping,
+            "free_shipping_reason": shipping.free_shipping_reason,
+            "total_weight": total_weight,
+            "total": f"{store_total:.2f}",
+            "currency": store_data.get("currency", "USD"),
+            "item_count": item_count
+        })
+        
+        grand_subtotal += subtotal
+        grand_shipping += shipping.total_shipping_cost
+        grand_total += store_total
+        total_items += item_count
+    
+    return {
+        "stores": store_calculations,
+        "summary": {
+            "store_count": len(store_calculations),
+            "total_items": total_items,
+            "combined_subtotal": f"{grand_subtotal:.2f}",
+            "combined_shipping": f"{grand_shipping:.2f}",
+            "combined_total": f"{grand_total:.2f}",
+            "currency": "USD"
+        },
+        "shipping_address": request.shipping_address.model_dump(),
+        "shipping_method": request.shipping_method.value
+    }
+
+@api_router.post("/shipping/lock-to-snapshot")
+async def lock_shipping_to_snapshot(request: LockShippingRequest):
+    """Lock shipping calculation into snapshot - MUST be called before payment
+    HARD RULE: Shipping cost becomes IMMUTABLE once locked"""
+    
+    # Get snapshot
+    snapshot = await db.cart_snapshots.find_one({"id": request.snapshot_id}, {"_id": 0})
+    if not snapshot:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    
+    if snapshot.get("status") == SnapshotStatus.LOCKED:
+        raise HTTPException(status_code=400, detail="Snapshot already locked - shipping cannot be modified")
+    
+    if snapshot.get("shipping_calculated"):
+        raise HTTPException(status_code=400, detail="Shipping already calculated for this snapshot")
+    
+    # Calculate shipping for this snapshot's store
+    items = snapshot.get("items", [])
+    subtotal = float(snapshot.get("subtotal", "0"))
+    
+    shipping = await calculate_store_shipping(
+        store_id=snapshot["store_id"],
+        shop_domain=snapshot["shop_domain"],
+        items=items,
+        subtotal=subtotal,
+        shipping_address=request.shipping_address,
+        shipping_method=request.shipping_method
+    )
+    
+    total_weight = calculate_total_weight(items)
+    total = round(subtotal + shipping.total_shipping_cost, 2)
+    
+    # Lock shipping into snapshot (IMMUTABLE)
+    await db.cart_snapshots.update_one(
+        {"id": request.snapshot_id},
+        {"$set": {
+            "shipping_address": request.shipping_address.model_dump(),
+            "shipping_cost": f"{shipping.total_shipping_cost:.2f}",
+            "shipping_label": shipping.shipping_label,
+            "shipping_zone": shipping.shipping_zone.value,
+            "shipping_method": shipping.shipping_method.value,
+            "total_weight": total_weight,
+            "total": f"{total:.2f}",
+            "shipping_calculated": True
+        }}
+    )
+    
+    logger.info(f"Locked shipping to snapshot {request.snapshot_id}: ${shipping.total_shipping_cost:.2f}")
+    
+    return {
+        "snapshot_id": request.snapshot_id,
+        "store_id": snapshot["store_id"],
+        "shop_domain": snapshot["shop_domain"],
+        "subtotal": snapshot["subtotal"],
+        "shipping": {
+            "cost": f"{shipping.total_shipping_cost:.2f}",
+            "label": shipping.shipping_label,
+            "zone": shipping.shipping_zone.value,
+            "method": shipping.shipping_method.value,
+            "estimated_days": shipping.estimated_days,
+            "is_free": shipping.is_free_shipping
+        },
+        "total_weight": total_weight,
+        "total": f"{total:.2f}",
+        "shipping_locked": True
+    }
+
+@api_router.get("/shipping/methods")
+async def get_shipping_methods():
+    """Get available shipping methods"""
+    return {
+        "methods": [
+            {"id": "standard", "label": "Standard Shipping", "description": "Economical ground shipping"},
+            {"id": "express", "label": "Express Shipping", "description": "Faster delivery"},
+            {"id": "overnight", "label": "Overnight Shipping", "description": "Next-day delivery"}
+        ],
+        "default": "standard"
+    }
+
+@api_router.get("/shipping/zones")
+async def get_shipping_zones():
+    """Get shipping zone definitions"""
+    return {
+        "zones": [
+            {"id": "local", "label": "Local", "description": "Same city/metro area"},
+            {"id": "regional", "label": "Regional", "description": "Same state or region"},
+            {"id": "national", "label": "National", "description": "Same country"},
+            {"id": "international", "label": "International", "description": "Different country"}
+        ],
+        "default_rates": DEFAULT_ZONE_RATES
+    }
+
 # Include the router in the main app
 app.include_router(api_router)
 
