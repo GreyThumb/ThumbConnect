@@ -2351,7 +2351,7 @@ async def create_checkout_session(request: CreateCheckoutRequest):
         from datetime import timedelta
         snapshot = CartSnapshot(
             user_id=request.user_id,
-            cart_id=cart["id"],
+            cart_id=cart.get("id", "unknown"),
             store_id=store_id,
             shop_domain=store_data.get("shop_domain", ""),
             items=items.copy(),
