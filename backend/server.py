@@ -369,12 +369,20 @@ class OrderStatus(str, Enum):
     FAILED = "failed"
     PARTIALLY_FULFILLED = "partially_fulfilled"
     FULFILLED = "fulfilled"
+    SHIPPED = "shipped"
+    REFUNDED = "refunded"
+    PARTIALLY_REFUNDED = "partially_refunded"
     CANCELLED = "cancelled"
 
 class FulfillmentStatus(str, Enum):
     UNFULFILLED = "unfulfilled"
     PARTIAL = "partial"
     FULFILLED = "fulfilled"
+
+class RefundStatus(str, Enum):
+    PENDING = "pending"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 class ThumbOrder(BaseModel):
     """Thumb order - maps ONE payment to MANY Shopify orders
