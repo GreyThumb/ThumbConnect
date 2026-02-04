@@ -681,6 +681,435 @@ class ShopifyIntegrationTester:
             self.log_test("PUT /cart/snapshot/{id}/lock locks snapshot", False,
                         "No snapshot ID available for testing")
 
+    # ============== SHIPPING API TESTS ==============
+    
+    def test_get_shipping_methods(self):
+        """Test GET /shipping/methods - returns available shipping methods"""
+        success, data = self.make_request('GET', '/shipping/methods')
+        
+        if success and isinstance(data, dict):
+            has_methods = 'methods' in data
+            has_default = 'default' in data
+            
+            if has_methods and has_default:
+                methods = data.get('methods', [])
+                default = data.get('default')
+                if len(methods) >= 3 and default == 'standard':
+                    # Check method structure
+                    first_method = methods[0]
+                    required_fields = ['id', 'label', 'description']
+                    has_all_fields = all(field in first_method for field in required_fields)
+                    if has_all_fields:
+                        self.log_test("GET /shipping/methods returns available methods", True,
+                                    f"Found {len(methods)} methods, default: {default}")
+                    else:
+                        self.log_test("GET /shipping/methods returns available methods", False,
+                                    f"Method missing required fields", first_method)
+                else:
+                    self.log_test("GET /shipping/methods returns available methods", False,
+                                f"Expected 3+ methods and 'standard' default, got {len(methods)}, {default}", data)
+            else:
+                self.log_test("GET /shipping/methods returns available methods", False,
+                            "Missing methods or default field", data)
+        else:
+            self.log_test("GET /shipping/methods returns available methods", False,
+                        "Invalid response format", data)
+
+    def test_get_shipping_zones(self):
+        """Test GET /shipping/zones - returns zone definitions"""
+        success, data = self.make_request('GET', '/shipping/zones')
+        
+        if success and isinstance(data, dict):
+            has_zones = 'zones' in data
+            has_default_rates = 'default_rates' in data
+            
+            if has_zones and has_default_rates:
+                zones = data.get('zones', [])
+                default_rates = data.get('default_rates', {})
+                if len(zones) >= 4 and len(default_rates) >= 4:
+                    # Check zone structure
+                    first_zone = zones[0]
+                    required_fields = ['id', 'label', 'description']
+                    has_all_fields = all(field in first_zone for field in required_fields)
+                    if has_all_fields:
+                        self.log_test("GET /shipping/zones returns zone definitions", True,
+                                    f"Found {len(zones)} zones with default rates")
+                    else:
+                        self.log_test("GET /shipping/zones returns zone definitions", False,
+                                    f"Zone missing required fields", first_zone)
+                else:
+                    self.log_test("GET /shipping/zones returns zone definitions", False,
+                                f"Expected 4+ zones and rates, got {len(zones)}, {len(default_rates)}", data)
+            else:
+                self.log_test("GET /shipping/zones returns zone definitions", False,
+                            "Missing zones or default_rates field", data)
+        else:
+            self.log_test("GET /shipping/zones returns zone definitions", False,
+                        "Invalid response format", data)
+
+    def test_set_shipping_config(self):
+        """Test POST /shipping/config - sets store shipping configuration"""
+        config_data = {
+            "store_id": "test-store-config",
+            "shop_domain": "test-config.myshopify.com",
+            "ship_from_city": "Los Angeles",
+            "ship_from_state": "CA",
+            "ship_from_postal_code": "90210",
+            "ship_from_country": "US",
+            "ship_from_country_code": "US",
+            "weight_surcharge_per_unit": 2.00,
+            "weight_unit": "kg",
+            "free_shipping_threshold": 75.0
+        }
+        
+        success, data = self.make_request('POST', '/shipping/config', config_data)
+        
+        if success and isinstance(data, dict):
+            has_status = 'status' in data
+            has_store_id = 'store_id' in data
+            
+            if has_status and has_store_id:
+                status = data.get('status')
+                store_id = data.get('store_id')
+                if status == 'updated' and store_id == config_data['store_id']:
+                    self.log_test("POST /shipping/config sets store configuration", True,
+                                f"Config updated for store {store_id}")
+                    return store_id  # Return for use in get config test
+                else:
+                    self.log_test("POST /shipping/config sets store configuration", False,
+                                f"Unexpected status or store_id: {status}, {store_id}", data)
+            else:
+                self.log_test("POST /shipping/config sets store configuration", False,
+                            "Missing required response fields", data)
+        else:
+            self.log_test("POST /shipping/config sets store configuration", False,
+                        "Invalid response format", data)
+        return None
+
+    def test_get_shipping_config(self):
+        """Test GET /shipping/config/{store_id} - returns store config"""
+        # First set a config
+        store_id = self.test_set_shipping_config()
+        
+        if store_id:
+            success, data = self.make_request('GET', f'/shipping/config/{store_id}')
+            
+            if success and isinstance(data, dict):
+                required_fields = ['store_id', 'ship_from_city', 'ship_from_state', 'zone_rates', 'free_shipping_threshold']
+                has_all_fields = all(field in data for field in required_fields)
+                
+                if has_all_fields:
+                    returned_store_id = data.get('store_id')
+                    city = data.get('ship_from_city')
+                    threshold = data.get('free_shipping_threshold')
+                    if returned_store_id == store_id and city == 'Los Angeles' and threshold == 75.0:
+                        self.log_test("GET /shipping/config/{store_id} returns store config", True,
+                                    f"Config retrieved for {store_id}: {city}, threshold: ${threshold}")
+                    else:
+                        self.log_test("GET /shipping/config/{store_id} returns store config", False,
+                                    f"Config mismatch: {returned_store_id}, {city}, {threshold}", data)
+                else:
+                    missing = [f for f in required_fields if f not in data]
+                    self.log_test("GET /shipping/config/{store_id} returns store config", False,
+                                f"Missing fields: {missing}", data)
+            else:
+                self.log_test("GET /shipping/config/{store_id} returns store config", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("GET /shipping/config/{store_id} returns store config", False,
+                        "No store_id available for testing")
+
+    def test_get_shipping_config_default(self):
+        """Test GET /shipping/config/{store_id} - returns default config for non-existent store"""
+        success, data = self.make_request('GET', '/shipping/config/non-existent-store')
+        
+        if success and isinstance(data, dict):
+            has_is_default = 'is_default' in data
+            has_store_id = 'store_id' in data
+            has_zone_rates = 'zone_rates' in data
+            
+            if has_is_default and has_store_id and has_zone_rates:
+                is_default = data.get('is_default')
+                store_id = data.get('store_id')
+                if is_default and store_id == 'non-existent-store':
+                    self.log_test("GET /shipping/config/{store_id} returns default config", True,
+                                f"Default config returned for {store_id}")
+                else:
+                    self.log_test("GET /shipping/config/{store_id} returns default config", False,
+                                f"Expected default config, got is_default: {is_default}", data)
+            else:
+                self.log_test("GET /shipping/config/{store_id} returns default config", False,
+                            "Missing required default config fields", data)
+        else:
+            self.log_test("GET /shipping/config/{store_id} returns default config", False,
+                        "Invalid response format", data)
+
+    def test_calculate_shipping_single_store(self):
+        """Test POST /shipping/calculate - calculates shipping for ONE store"""
+        # First add an item to calculate shipping for
+        test_item = {
+            "user_id": "test-user-shipping",
+            "store_id": "test-store-shipping",
+            "shop_domain": "test-shipping.myshopify.com",
+            "shopify_product_id": "ship123",
+            "shopify_variant_id": "ship456",
+            "product_title": "Shipping Test Product",
+            "quantity": 1,
+            "unit_price": "50.00",
+            "weight": 1.5,
+            "weight_unit": "kg"
+        }
+        
+        add_success, add_data = self.make_request('POST', '/cart/add', test_item)
+        
+        if add_success:
+            # Now calculate shipping
+            shipping_request = {
+                "user_id": "test-user-shipping",
+                "store_id": "test-store-shipping",
+                "shipping_address": {
+                    "city": "Los Angeles",
+                    "state": "CA",
+                    "postal_code": "90210",
+                    "country": "US",
+                    "country_code": "US"
+                },
+                "shipping_method": "standard"
+            }
+            
+            success, data = self.make_request('POST', '/shipping/calculate', shipping_request)
+            
+            if success and isinstance(data, dict):
+                required_fields = ['store_id', 'subtotal', 'shipping', 'total', 'currency']
+                has_all_fields = all(field in data for field in required_fields)
+                
+                if has_all_fields:
+                    store_id = data.get('store_id')
+                    shipping_info = data.get('shipping', {})
+                    has_shipping_fields = all(field in shipping_info for field in ['cost', 'label', 'zone', 'method'])
+                    
+                    if store_id == test_item['store_id'] and has_shipping_fields:
+                        cost = shipping_info.get('cost')
+                        zone = shipping_info.get('zone')
+                        self.log_test("POST /shipping/calculate calculates shipping for ONE store", True,
+                                    f"Shipping calculated: ${cost} ({zone} zone)")
+                    else:
+                        self.log_test("POST /shipping/calculate calculates shipping for ONE store", False,
+                                    f"Missing shipping fields or wrong store_id", data)
+                else:
+                    missing = [f for f in required_fields if f not in data]
+                    self.log_test("POST /shipping/calculate calculates shipping for ONE store", False,
+                                f"Missing fields: {missing}", data)
+            else:
+                self.log_test("POST /shipping/calculate calculates shipping for ONE store", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("POST /shipping/calculate calculates shipping for ONE store", False,
+                        "Failed to add test item for shipping calculation", add_data)
+
+    def test_calculate_shipping_all_stores(self):
+        """Test POST /shipping/calculate-all - calculates shipping for ALL stores separately"""
+        # Use demo user with multiple stores
+        shipping_request = {
+            "user_id": "demo-user-001",
+            "shipping_address": {
+                "city": "Chicago",
+                "state": "IL",
+                "postal_code": "60601",
+                "country": "US",
+                "country_code": "US"
+            },
+            "shipping_method": "express"
+        }
+        
+        success, data = self.make_request('POST', '/shipping/calculate-all', shipping_request)
+        
+        if success and isinstance(data, dict):
+            has_stores = 'stores' in data
+            has_summary = 'summary' in data
+            
+            if has_stores and has_summary:
+                stores = data.get('stores', [])
+                summary = data.get('summary', {})
+                
+                if len(stores) > 0:
+                    # Check store structure
+                    first_store = stores[0]
+                    required_store_fields = ['store_id', 'subtotal', 'shipping_cost', 'shipping_label', 'total']
+                    has_store_fields = all(field in first_store for field in required_store_fields)
+                    
+                    # Check summary structure
+                    required_summary_fields = ['store_count', 'total_items', 'combined_subtotal', 'combined_shipping', 'combined_total']
+                    has_summary_fields = all(field in summary for field in required_summary_fields)
+                    
+                    if has_store_fields and has_summary_fields:
+                        store_count = summary.get('store_count')
+                        combined_total = summary.get('combined_total')
+                        self.log_test("POST /shipping/calculate-all calculates shipping for ALL stores separately", True,
+                                    f"Calculated for {store_count} stores, total: ${combined_total}")
+                    else:
+                        self.log_test("POST /shipping/calculate-all calculates shipping for ALL stores separately", False,
+                                    f"Missing store or summary fields", data)
+                else:
+                    self.log_test("POST /shipping/calculate-all calculates shipping for ALL stores separately", False,
+                                f"No stores in response", data)
+            else:
+                self.log_test("POST /shipping/calculate-all calculates shipping for ALL stores separately", False,
+                            "Missing stores or summary field", data)
+        else:
+            self.log_test("POST /shipping/calculate-all calculates shipping for ALL stores separately", False,
+                        "Invalid response format", data)
+
+    def test_lock_shipping_to_snapshot(self):
+        """Test POST /shipping/lock-to-snapshot - locks shipping to snapshot (immutable)"""
+        # Create a snapshot first
+        snapshot_id = self.test_create_cart_snapshot()
+        
+        if snapshot_id:
+            lock_request = {
+                "snapshot_id": snapshot_id,
+                "shipping_address": {
+                    "city": "Miami",
+                    "state": "FL",
+                    "postal_code": "33101",
+                    "country": "US",
+                    "country_code": "US"
+                },
+                "shipping_method": "overnight"
+            }
+            
+            success, data = self.make_request('POST', '/shipping/lock-to-snapshot', lock_request)
+            
+            if success and isinstance(data, dict):
+                required_fields = ['snapshot_id', 'store_id', 'subtotal', 'shipping', 'total', 'shipping_locked']
+                has_all_fields = all(field in data for field in required_fields)
+                
+                if has_all_fields:
+                    returned_snapshot_id = data.get('snapshot_id')
+                    shipping_locked = data.get('shipping_locked')
+                    shipping_info = data.get('shipping', {})
+                    
+                    if returned_snapshot_id == snapshot_id and shipping_locked:
+                        cost = shipping_info.get('cost')
+                        method = shipping_info.get('method')
+                        self.log_test("POST /shipping/lock-to-snapshot locks shipping to snapshot", True,
+                                    f"Shipping locked: ${cost} ({method})")
+                    else:
+                        self.log_test("POST /shipping/lock-to-snapshot locks shipping to snapshot", False,
+                                    f"Shipping not properly locked: {shipping_locked}", data)
+                else:
+                    missing = [f for f in required_fields if f not in data]
+                    self.log_test("POST /shipping/lock-to-snapshot locks shipping to snapshot", False,
+                                f"Missing fields: {missing}", data)
+            else:
+                self.log_test("POST /shipping/lock-to-snapshot locks shipping to snapshot", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("POST /shipping/lock-to-snapshot locks shipping to snapshot", False,
+                        "No snapshot ID available for testing")
+
+    def test_shipping_free_threshold(self):
+        """Test shipping calculation respects free shipping threshold"""
+        # Add high-value item to trigger free shipping
+        test_item = {
+            "user_id": "test-user-free-shipping",
+            "store_id": "test-store-free-shipping",
+            "shop_domain": "test-free.myshopify.com",
+            "shopify_product_id": "free123",
+            "shopify_variant_id": "free456",
+            "product_title": "High Value Product",
+            "quantity": 1,
+            "unit_price": "150.00"  # Above $100 threshold
+        }
+        
+        add_success, add_data = self.make_request('POST', '/cart/add', test_item)
+        
+        if add_success:
+            shipping_request = {
+                "user_id": "test-user-free-shipping",
+                "store_id": "test-store-free-shipping",
+                "shipping_address": {
+                    "city": "Seattle",
+                    "state": "WA",
+                    "postal_code": "98101",
+                    "country": "US",
+                    "country_code": "US"
+                },
+                "shipping_method": "standard"
+            }
+            
+            success, data = self.make_request('POST', '/shipping/calculate', shipping_request)
+            
+            if success and isinstance(data, dict):
+                shipping_info = data.get('shipping', {})
+                is_free = shipping_info.get('is_free')
+                cost = shipping_info.get('cost')
+                
+                if is_free and cost == '0.00':
+                    self.log_test("Shipping calculation respects free shipping threshold", True,
+                                f"Free shipping applied for ${test_item['unit_price']} order")
+                else:
+                    self.log_test("Shipping calculation respects free shipping threshold", False,
+                                f"Expected free shipping, got is_free: {is_free}, cost: {cost}", data)
+            else:
+                self.log_test("Shipping calculation respects free shipping threshold", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("Shipping calculation respects free shipping threshold", False,
+                        "Failed to add high-value test item", add_data)
+
+    def test_shipping_weight_surcharge(self):
+        """Test shipping includes weight surcharge for heavy items"""
+        # Add heavy item to trigger weight surcharge
+        test_item = {
+            "user_id": "test-user-weight",
+            "store_id": "test-store-weight",
+            "shop_domain": "test-weight.myshopify.com",
+            "shopify_product_id": "weight123",
+            "shopify_variant_id": "weight456",
+            "product_title": "Heavy Product",
+            "quantity": 1,
+            "unit_price": "30.00",
+            "weight": 5.0,  # Heavy item (over 2kg)
+            "weight_unit": "kg"
+        }
+        
+        add_success, add_data = self.make_request('POST', '/cart/add', test_item)
+        
+        if add_success:
+            shipping_request = {
+                "user_id": "test-user-weight",
+                "store_id": "test-store-weight",
+                "shipping_address": {
+                    "city": "Denver",
+                    "state": "CO",
+                    "postal_code": "80201",
+                    "country": "US",
+                    "country_code": "US"
+                },
+                "shipping_method": "standard"
+            }
+            
+            success, data = self.make_request('POST', '/shipping/calculate', shipping_request)
+            
+            if success and isinstance(data, dict):
+                shipping_info = data.get('shipping', {})
+                weight_surcharge = shipping_info.get('weight_surcharge')
+                base_cost = shipping_info.get('base_cost')
+                
+                if weight_surcharge and float(weight_surcharge) > 0:
+                    self.log_test("Shipping includes weight surcharge for heavy items", True,
+                                f"Weight surcharge applied: ${weight_surcharge} (base: ${base_cost})")
+                else:
+                    self.log_test("Shipping includes weight surcharge for heavy items", False,
+                                f"Expected weight surcharge, got: {weight_surcharge}", data)
+            else:
+                self.log_test("Shipping includes weight surcharge for heavy items", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("Shipping includes weight surcharge for heavy items", False,
+                        "Failed to add heavy test item", add_data)
+
     def run_all_tests(self):
         """Run all backend API tests"""
         print("🚀 Starting Shopify Integration Backend API Tests")
