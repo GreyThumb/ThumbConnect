@@ -2522,50 +2522,53 @@ async def confirm_payment(checkout_session_id: str, payment_method: Optional[str
     if session.get("status") == CheckoutStatus.COMPLETED:
         return {"status": "already_completed", "checkout_session_id": checkout_session_id}
     
-    # Verify payment with Stripe
-    try:
-        payment_intent = stripe.PaymentIntent.retrieve(session["stripe_payment_intent_id"])
-        
-        if payment_intent.status != "succeeded":
-            # Update status to failed
-            await db.checkout_sessions.update_one(
-                {"id": checkout_session_id},
-                {"$set": {"status": CheckoutStatus.FAILED}}
-            )
-            await db.payment_transactions.update_one(
-                {"checkout_session_id": checkout_session_id},
-                {"$set": {
-                    "status": "failed",
-                    "payment_status": payment_intent.status,
-                    "updated_at": datetime.now(timezone.utc).isoformat()
-                }}
-            )
-            raise HTTPException(status_code=400, detail=f"Payment not confirmed: {payment_intent.status}")
-        
-    except stripe.error.StripeError as e:
-        logger.error(f"Stripe error confirming payment: {e}")
-        raise HTTPException(status_code=500, detail="Failed to verify payment")
+    is_mock = session.get("is_mock", False)
+    detected_method = payment_method or "card"
+    
+    # Verify payment with Stripe (skip for mock mode)
+    if not is_mock:
+        try:
+            payment_intent = stripe.PaymentIntent.retrieve(session["stripe_payment_intent_id"])
+            
+            if payment_intent.status != "succeeded":
+                # Update status to failed
+                await db.checkout_sessions.update_one(
+                    {"id": checkout_session_id},
+                    {"$set": {"status": CheckoutStatus.FAILED}}
+                )
+                await db.payment_transactions.update_one(
+                    {"checkout_session_id": checkout_session_id},
+                    {"$set": {
+                        "status": "failed",
+                        "payment_status": payment_intent.status,
+                        "updated_at": datetime.now(timezone.utc).isoformat()
+                    }}
+                )
+                raise HTTPException(status_code=400, detail=f"Payment not confirmed: {payment_intent.status}")
+            
+            # Detect payment method (Apple Pay / Google Pay / Card)
+            if payment_intent.payment_method:
+                try:
+                    pm = stripe.PaymentMethod.retrieve(payment_intent.payment_method)
+                    if pm.type == "card" and pm.card:
+                        wallet = pm.card.get("wallet")
+                        if wallet:
+                            wallet_type = wallet.get("type", "")
+                            if "apple" in wallet_type.lower():
+                                detected_method = "apple_pay"
+                            elif "google" in wallet_type.lower():
+                                detected_method = "google_pay"
+                except:
+                    pass
+                
+        except stripe.error.StripeError as e:
+            logger.error(f"Stripe error confirming payment: {e}")
+            raise HTTPException(status_code=500, detail="Failed to verify payment")
+    else:
+        logger.info(f"Mock payment confirmation for session {checkout_session_id}")
     
     # Payment is confirmed! Update everything
     now = datetime.now(timezone.utc)
-    
-    # Detect payment method (Apple Pay / Google Pay / Card)
-    detected_method = "card"
-    if payment_intent.payment_method:
-        try:
-            pm = stripe.PaymentMethod.retrieve(payment_intent.payment_method)
-            if pm.type == "card" and pm.card:
-                wallet = pm.card.get("wallet")
-                if wallet:
-                    wallet_type = wallet.get("type", "")
-                    if "apple" in wallet_type.lower():
-                        detected_method = "apple_pay"
-                    elif "google" in wallet_type.lower():
-                        detected_method = "google_pay"
-        except:
-            pass
-    
-    # Update checkout session
     await db.checkout_sessions.update_one(
         {"id": checkout_session_id},
         {"$set": {
