@@ -1498,11 +1498,9 @@ async def clear_cart(user_id: str = Query(...)):
                 "stores": {},
                 "updated_at": datetime.now(timezone.utc).isoformat()
             }
-        }
+        },
+        upsert=True  # Create cart if it doesn't exist
     )
-    
-    if result.matched_count == 0:
-        raise HTTPException(status_code=404, detail="Cart not found")
     
     return {"status": "cleared", "user_id": user_id}
 
