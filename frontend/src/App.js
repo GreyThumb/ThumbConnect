@@ -1597,6 +1597,485 @@ const CartPage = () => {
   );
 };
 
+// ============== CHECKOUT PAGE ==============
+// Stripe promise - loaded once
+let stripePromise = null;
+const getStripe = async () => {
+  if (!stripePromise) {
+    try {
+      const response = await axios.get(`${API}/checkout/config`);
+      stripePromise = loadStripe(response.data.stripe_publishable_key);
+    } catch (e) {
+      console.error("Failed to load Stripe config:", e);
+    }
+  }
+  return stripePromise;
+};
+
+// Payment Form Component
+const PaymentForm = ({ checkoutData, onSuccess, onCancel }) => {
+  const stripe = useStripe();
+  const elements = useElements();
+  const [paymentRequest, setPaymentRequest] = useState(null);
+  const [canMakePayment, setCanMakePayment] = useState(null);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [paymentError, setPaymentError] = useState(null);
+
+  useEffect(() => {
+    if (!stripe || !checkoutData) return;
+
+    const pr = stripe.paymentRequest({
+      country: 'US',
+      currency: 'usd',
+      total: {
+        label: 'Thumb Marketplace',
+        amount: Math.round(parseFloat(checkoutData.summary.combined_total) * 100),
+      },
+      requestPayerName: true,
+      requestPayerEmail: true,
+    });
+
+    pr.canMakePayment().then(result => {
+      if (result) {
+        setCanMakePayment(result);
+        setPaymentRequest(pr);
+      }
+    });
+
+    pr.on('paymentmethod', async (ev) => {
+      setIsProcessing(true);
+      setPaymentError(null);
+
+      try {
+        const { error: confirmError, paymentIntent } = await stripe.confirmCardPayment(
+          checkoutData.stripe_client_secret,
+          { payment_method: ev.paymentMethod.id },
+          { handleActions: false }
+        );
+
+        if (confirmError) {
+          ev.complete('fail');
+          setPaymentError(confirmError.message);
+          setIsProcessing(false);
+          return;
+        }
+
+        ev.complete('success');
+
+        if (paymentIntent.status === 'requires_action') {
+          const { error } = await stripe.confirmCardPayment(checkoutData.stripe_client_secret);
+          if (error) {
+            setPaymentError(error.message);
+            setIsProcessing(false);
+            return;
+          }
+        }
+
+        // Determine wallet type
+        let walletType = 'card';
+        if (ev.walletName === 'applePay') walletType = 'apple_pay';
+        if (ev.walletName === 'googlePay') walletType = 'google_pay';
+
+        onSuccess(paymentIntent, walletType);
+      } catch (err) {
+        ev.complete('fail');
+        setPaymentError(err.message);
+        setIsProcessing(false);
+      }
+    });
+  }, [stripe, checkoutData, onSuccess]);
+
+  // Fallback card payment
+  const handleCardPayment = async () => {
+    if (!stripe) return;
+    
+    setIsProcessing(true);
+    setPaymentError(null);
+
+    try {
+      // For demo, we'll simulate a successful payment
+      // In production, you'd use Stripe Elements for card input
+      const { error, paymentIntent } = await stripe.confirmCardPayment(
+        checkoutData.stripe_client_secret,
+        {
+          payment_method: {
+            card: {
+              // This would come from a CardElement in production
+              token: 'tok_visa' // Test token
+            }
+          }
+        }
+      );
+
+      if (error) {
+        setPaymentError(error.message);
+        setIsProcessing(false);
+        return;
+      }
+
+      onSuccess(paymentIntent, 'card');
+    } catch (err) {
+      setPaymentError(err.message);
+      setIsProcessing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Apple Pay / Google Pay Button */}
+      {paymentRequest && canMakePayment && (
+        <div className="space-y-3">
+          <PaymentRequestButtonElement
+            options={{ paymentRequest }}
+            className="w-full"
+          />
+          <div className="flex items-center gap-2 text-xs text-muted-foreground justify-center">
+            {canMakePayment.applePay && (
+              <Badge variant="outline" className="text-xs">Apple Pay</Badge>
+            )}
+            {canMakePayment.googlePay && (
+              <Badge variant="outline" className="text-xs">Google Pay</Badge>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Fallback message when wallets not available */}
+      {canMakePayment === null && (
+        <div className="text-center py-4">
+          <RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" />
+          <p className="text-sm text-muted-foreground mt-2">Checking payment options...</p>
+        </div>
+      )}
+
+      {canMakePayment === false && (
+        <Card className="border-amber-200 bg-amber-50">
+          <CardContent className="py-4 text-center">
+            <Wallet className="w-8 h-8 mx-auto text-amber-600 mb-2" />
+            <p className="font-medium text-amber-800">Apple Pay / Google Pay not available</p>
+            <p className="text-sm text-amber-600 mt-1">
+              Use Safari on iOS/Mac for Apple Pay, or Chrome on Android for Google Pay
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Error Display */}
+      {paymentError && (
+        <Card className="border-red-200 bg-red-50">
+          <CardContent className="py-3 flex items-center gap-2">
+            <AlertCircle className="w-5 h-5 text-red-600" />
+            <p className="text-sm text-red-600">{paymentError}</p>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Processing State */}
+      {isProcessing && (
+        <div className="text-center py-4">
+          <RefreshCw className="w-6 h-6 animate-spin mx-auto text-[#008060]" />
+          <p className="text-sm text-muted-foreground mt-2">Processing payment...</p>
+        </div>
+      )}
+
+      {/* Cancel Button */}
+      <Button
+        variant="outline"
+        className="w-full"
+        onClick={onCancel}
+        disabled={isProcessing}
+        data-testid="cancel-checkout-btn"
+      >
+        Cancel Checkout
+      </Button>
+    </div>
+  );
+};
+
+const CheckoutPage = () => {
+  const [checkoutData, setCheckoutData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isComplete, setIsComplete] = useState(false);
+  const [completedPayment, setCompletedPayment] = useState(null);
+  const [stripePromise, setStripePromise] = useState(null);
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+
+  const USER_ID = "demo-user-001";
+
+  // Get shipping info from location state or use defaults
+  const shippingAddress = {
+    city: searchParams.get('city') || "New York",
+    state: searchParams.get('state') || "NY",
+    postal_code: searchParams.get('zip') || "10001",
+    country: "US",
+    country_code: "US"
+  };
+  const shippingMethod = searchParams.get('method') || "standard";
+
+  useEffect(() => {
+    initCheckout();
+  }, []);
+
+  const initCheckout = async () => {
+    setIsLoading(true);
+    try {
+      // Load Stripe
+      const stripe = await getStripe();
+      setStripePromise(stripe);
+
+      // Create checkout session
+      const response = await axios.post(`${API}/checkout/create`, {
+        user_id: USER_ID,
+        shipping_address: shippingAddress,
+        shipping_method: shippingMethod
+      });
+
+      setCheckoutData(response.data);
+    } catch (e) {
+      console.error("Checkout error:", e);
+      toast.error(e.response?.data?.detail || "Failed to initialize checkout");
+      navigate('/cart');
+    }
+    setIsLoading(false);
+  };
+
+  const handlePaymentSuccess = async (paymentIntent, walletType) => {
+    try {
+      // Confirm payment with backend
+      const response = await axios.post(
+        `${API}/checkout/${checkoutData.checkout_session_id}/confirm`,
+        null,
+        { params: { payment_method: walletType } }
+      );
+
+      setCompletedPayment(response.data);
+      setIsComplete(true);
+      toast.success("Payment successful!");
+    } catch (e) {
+      console.error("Confirmation error:", e);
+      toast.error("Failed to confirm payment");
+    }
+  };
+
+  const handleCancel = async () => {
+    if (checkoutData?.checkout_session_id) {
+      try {
+        await axios.post(`${API}/checkout/${checkoutData.checkout_session_id}/cancel`);
+      } catch (e) {
+        console.error("Cancel error:", e);
+      }
+    }
+    navigate('/cart');
+  };
+
+  const formatPrice = (price) => {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD'
+    }).format(parseFloat(price));
+  };
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F8F9FA]">
+        <div className="text-center">
+          <RefreshCw className="w-8 h-8 animate-spin mx-auto text-[#008060]" />
+          <p className="mt-4 text-muted-foreground">Preparing checkout...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Success State
+  if (isComplete && completedPayment) {
+    return (
+      <div className="min-h-screen bg-[#F8F9FA] flex items-center justify-center p-6">
+        <Card className="max-w-md w-full border-0 shadow-lg">
+          <CardContent className="pt-8 pb-6 text-center">
+            <div className="w-16 h-16 bg-[#008060]/10 rounded-full flex items-center justify-center mx-auto mb-4">
+              <CheckCircle2 className="w-8 h-8 text-[#008060]" />
+            </div>
+            <h2 className="text-2xl font-bold text-[#18181B] mb-2">Payment Successful!</h2>
+            <p className="text-muted-foreground mb-6">
+              Your order has been placed successfully.
+            </p>
+            
+            <div className="bg-muted rounded-lg p-4 text-left space-y-2 mb-6">
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Payment ID</span>
+                <span className="font-mono text-xs">{completedPayment.payment_id?.slice(0, 20)}...</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Amount Paid</span>
+                <span className="font-bold">{formatPrice(completedPayment.amount)}</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-muted-foreground">Payment Method</span>
+                <Badge variant="outline">
+                  {completedPayment.payment_method === 'apple_pay' ? '🍎 Apple Pay' :
+                   completedPayment.payment_method === 'google_pay' ? '🔵 Google Pay' : 
+                   '💳 Card'}
+                </Badge>
+              </div>
+            </div>
+
+            <Button
+              className="w-full btn-shopify"
+              onClick={() => navigate('/dashboard')}
+              data-testid="back-to-dashboard-btn"
+            >
+              Back to Dashboard
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA]">
+      {/* Header */}
+      <header className="bg-white border-b border-border">
+        <div className="max-w-4xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-[#008060]/10 rounded-lg flex items-center justify-center">
+              <ShoppingBag className="w-5 h-5 text-[#008060]" />
+            </div>
+            <div>
+              <h1 className="text-xl font-bold text-[#18181B]">Checkout</h1>
+              <p className="text-sm text-muted-foreground">Secure Payment</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Shield className="w-4 h-4 text-[#008060]" />
+            <span>SSL Encrypted</span>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-4xl mx-auto px-6 py-8">
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-8">
+          {/* Order Review - Left Column */}
+          <div className="lg:col-span-3 space-y-6">
+            {/* Shipping Address */}
+            <Card className="border-0 shadow-sm">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <MapPin className="w-4 h-4" />
+                  Shipping Address
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm">
+                  {checkoutData?.shipping_address?.city}, {checkoutData?.shipping_address?.state} {checkoutData?.shipping_address?.postal_code}
+                </p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  {checkoutData?.shipping_address?.country}
+                </p>
+              </CardContent>
+            </Card>
+
+            {/* Store Orders */}
+            <Card className="border-0 shadow-sm">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Store className="w-4 h-4" />
+                  Order Details ({checkoutData?.summary?.store_count} stores)
+                </CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-4">
+                  {checkoutData?.stores?.map((store) => (
+                    <div key={store.store_id} className="border rounded-lg p-4" data-testid={`checkout-store-${store.store_id}`}>
+                      <div className="flex items-center justify-between mb-3">
+                        <div>
+                          <p className="font-medium">{store.shop_domain}</p>
+                          <p className="text-xs text-muted-foreground">{store.item_count} items</p>
+                        </div>
+                        <Badge variant="outline" className="bg-[#008060]/5 text-[#008060]">
+                          <Lock className="w-3 h-3 mr-1" /> Locked
+                        </Badge>
+                      </div>
+                      <Separator className="my-3" />
+                      <div className="space-y-1 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Subtotal</span>
+                          <span>{formatPrice(store.subtotal)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground flex items-center gap-1">
+                            <Truck className="w-3 h-3" />
+                            {store.shipping_label}
+                          </span>
+                          <span className={parseFloat(store.shipping_cost) === 0 ? 'text-[#008060]' : ''}>
+                            {parseFloat(store.shipping_cost) === 0 ? 'FREE' : formatPrice(store.shipping_cost)}
+                          </span>
+                        </div>
+                        <Separator className="my-2" />
+                        <div className="flex justify-between font-medium">
+                          <span>Store Total</span>
+                          <span>{formatPrice(store.total)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Payment - Right Column */}
+          <div className="lg:col-span-2">
+            <Card className="border-0 shadow-sm sticky top-24">
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Wallet className="w-4 h-4" />
+                  Payment
+                </CardTitle>
+                <CardDescription>
+                  Pay with Apple Pay or Google Pay
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {/* Order Summary */}
+                <div className="bg-muted rounded-lg p-4 space-y-2">
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Items</span>
+                    <span>{formatPrice(checkoutData?.summary?.combined_subtotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-sm">
+                    <span className="text-muted-foreground">Shipping</span>
+                    <span className={parseFloat(checkoutData?.summary?.combined_shipping) === 0 ? 'text-[#008060]' : ''}>
+                      {parseFloat(checkoutData?.summary?.combined_shipping) === 0 ? 'FREE' : formatPrice(checkoutData?.summary?.combined_shipping)}
+                    </span>
+                  </div>
+                  <Separator />
+                  <div className="flex justify-between font-bold text-lg">
+                    <span>Total</span>
+                    <span>{formatPrice(checkoutData?.summary?.combined_total)}</span>
+                  </div>
+                </div>
+
+                {/* Stripe Payment */}
+                {stripePromise && checkoutData && (
+                  <Elements stripe={stripePromise}>
+                    <PaymentForm
+                      checkoutData={checkoutData}
+                      onSuccess={handlePaymentSuccess}
+                      onCancel={handleCancel}
+                    />
+                  </Elements>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      </main>
+    </div>
+  );
+};
+
 // ============== MAIN APP ==============
 function App() {
   return (
