@@ -3,6 +3,8 @@ import "@/App.css";
 import { BrowserRouter, Routes, Route, useNavigate, useSearchParams, Link } from "react-router-dom";
 import axios from "axios";
 import { Toaster, toast } from "sonner";
+import { loadStripe } from "@stripe/stripe-js";
+import { Elements, PaymentRequestButtonElement, useStripe, useElements } from "@stripe/react-stripe-js";
 import { 
   ShoppingBag, 
   RefreshCw, 
@@ -28,7 +30,10 @@ import {
   Copy,
   Lock,
   Truck,
-  MapPin
+  MapPin,
+  CreditCard,
+  Wallet,
+  Shield
 } from "lucide-react";
 
 // Shadcn UI Components
