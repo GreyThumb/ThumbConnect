@@ -1524,7 +1524,7 @@ async def get_cart(user_id: str = Query(...)):
         })
     
     return {
-        "cart_id": cart["id"],
+        "cart_id": cart.get("id", "unknown"),
         "user_id": user_id,
         "stores": store_summaries,
         "total_items": total_items,
