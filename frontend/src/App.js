@@ -709,6 +709,153 @@ const Dashboard = () => {
             </Card>
           </TabsContent>
 
+          {/* Orders Tab */}
+          <TabsContent value="orders" className="space-y-4">
+            <Card className="border-0 shadow-sm">
+              <CardHeader className="pb-4">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div>
+                    <CardTitle className="text-lg">Store Orders</CardTitle>
+                    <CardDescription>Orders placed through Thumb for your store</CardDescription>
+                  </div>
+                  <Badge variant="outline" className="w-fit">
+                    {ordersTotal} total orders
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <ScrollArea className="h-[400px]">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Order ID</TableHead>
+                        <TableHead>Customer</TableHead>
+                        <TableHead className="text-right">Items</TableHead>
+                        <TableHead className="text-right">Shipping</TableHead>
+                        <TableHead className="text-right">Total</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Shopify</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {orders.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={7} className="text-center py-8 text-muted-foreground">
+                            No orders yet. Orders will appear here once customers purchase from your store.
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        orders.map((order) => (
+                          <TableRow 
+                            key={order.id}
+                            className="cursor-pointer table-row-hover"
+                            onClick={() => setSelectedOrder(order)}
+                            data-testid={`order-row-${order.id}`}
+                          >
+                            <TableCell>
+                              <div>
+                                <p className="font-medium text-[#18181B] mono-text text-xs">
+                                  {order.id.substring(0, 12)}...
+                                </p>
+                                {order.shopify_order_name && (
+                                  <p className="text-xs text-muted-foreground">{order.shopify_order_name}</p>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              <div className="flex items-center gap-2">
+                                <User className="w-4 h-4 text-muted-foreground" />
+                                <div>
+                                  <p className="text-sm font-medium">{order.customer_name || "—"}</p>
+                                  <p className="text-xs text-muted-foreground truncate max-w-[150px]">
+                                    {order.customer_email}
+                                  </p>
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-right">{order.item_count}</TableCell>
+                            <TableCell className="text-right">${order.shipping_amount}</TableCell>
+                            <TableCell className="text-right font-semibold">${order.order_total}</TableCell>
+                            <TableCell>
+                              <Badge 
+                                variant="outline" 
+                                className={
+                                  order.status === "created" || order.status === "fulfilled" || order.status === "shipped" 
+                                    ? "bg-[#008060]/10 text-[#008060] border-[#008060]/20" 
+                                    : order.status === "refunded" || order.status === "partially_refunded"
+                                    ? "bg-orange-50 text-orange-600 border-orange-200"
+                                    : order.status === "failed" || order.status === "cancelled"
+                                    ? "bg-red-50 text-red-600 border-red-200"
+                                    : "bg-yellow-50 text-yellow-600 border-yellow-200"
+                                }
+                              >
+                                {order.status === "partially_refunded" ? "partial refund" : order.status}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              {order.shopify_order_id ? (
+                                <a
+                                  href={`https://${order.shop_domain}/admin/orders/${order.shopify_order_id}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="text-[#008060] hover:underline flex items-center gap-1"
+                                  data-testid={`order-shopify-link-${order.id}`}
+                                >
+                                  <ExternalLinkIcon className="w-3 h-3" />
+                                  View
+                                </a>
+                              ) : (
+                                <span className="text-muted-foreground text-xs">—</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </ScrollArea>
+
+                {/* Pagination */}
+                {ordersTotalPages > 1 && (
+                  <div className="flex items-center justify-between mt-4 pt-4 border-t">
+                    <p className="text-sm text-muted-foreground">
+                      Page {ordersPage} of {ordersTotalPages}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const newPage = ordersPage - 1;
+                          setOrdersPage(newPage);
+                          fetchOrders(newPage);
+                        }}
+                        disabled={ordersPage === 1}
+                        data-testid="orders-prev-page-btn"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const newPage = ordersPage + 1;
+                          setOrdersPage(newPage);
+                          fetchOrders(newPage);
+                        }}
+                        disabled={ordersPage === ordersTotalPages}
+                        data-testid="orders-next-page-btn"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
           {/* Collections Tab */}
           <TabsContent value="collections" className="space-y-4">
             <Card className="border-0 shadow-sm">
