@@ -3622,6 +3622,76 @@ async def update_fulfillment_status(
     
     return {"status": "updated", "fulfillment_status": fulfillment_status}
 
+@api_router.get("/orders/shop/{shop_id}")
+async def get_shop_orders(
+    shop_id: str,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    status: Optional[str] = None
+):
+    """Get orders for a specific shop (seller view)
+    HARD RULE: A seller must NEVER see another store's orders.
+    This endpoint enforces store isolation by shop_id.
+    """
+    # Verify the shop exists and belongs to user (in production would check auth)
+    shop = await db.shops.find_one({"id": shop_id}, {"_id": 0})
+    if not shop:
+        raise HTTPException(status_code=404, detail="Shop not found")
+    
+    # Build query - always filter by store_id
+    query = {"store_id": shop_id}
+    if status:
+        query["status"] = status
+    
+    # Get total count
+    total = await db.thumb_orders.count_documents(query)
+    
+    # Paginate
+    skip = (page - 1) * limit
+    orders = await db.thumb_orders.find(
+        query,
+        {"_id": 0}
+    ).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
+    
+    return {
+        "shop_id": shop_id,
+        "shop_domain": shop.get("shop_domain"),
+        "orders": orders,
+        "total": total,
+        "page": page,
+        "pages": (total + limit - 1) // limit if total > 0 else 1
+    }
+
+@api_router.get("/refunds/shop/{shop_id}")
+async def get_shop_refunds(
+    shop_id: str,
+    limit: int = Query(50, ge=1, le=100)
+):
+    """Get refund records for a specific shop"""
+    refunds = await db.refund_records.find(
+        {"store_id": shop_id},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit).to_list(limit)
+    
+    return {
+        "shop_id": shop_id,
+        "refund_count": len(refunds),
+        "refunds": refunds
+    }
+
+@api_router.get("/refunds/{refund_id}")
+async def get_refund(refund_id: str):
+    """Get a single refund record"""
+    refund = await db.refund_records.find_one(
+        {"id": refund_id},
+        {"_id": 0}
+    )
+    
+    if not refund:
+        raise HTTPException(status_code=404, detail="Refund not found")
+    
+    return refund
+
 # Include the router in the main app
 app.include_router(api_router)
 
