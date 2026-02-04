@@ -1688,47 +1688,36 @@ const PaymentForm = ({ checkoutData, onSuccess, onCancel }) => {
         setIsProcessing(false);
       }
     });
-  }, [stripe, checkoutData, onSuccess]);
+  }, [stripe, checkoutData, onSuccess, isMock]);
 
-  // Fallback card payment
-  const handleCardPayment = async () => {
-    if (!stripe) return;
-    
+  // Demo/Mock payment
+  const handleDemoPayment = async (method) => {
     setIsProcessing(true);
     setPaymentError(null);
-
-    try {
-      // For demo, we'll simulate a successful payment
-      // In production, you'd use Stripe Elements for card input
-      const { error, paymentIntent } = await stripe.confirmCardPayment(
-        checkoutData.stripe_client_secret,
-        {
-          payment_method: {
-            card: {
-              // This would come from a CardElement in production
-              token: 'tok_visa' // Test token
-            }
-          }
-        }
-      );
-
-      if (error) {
-        setPaymentError(error.message);
-        setIsProcessing(false);
-        return;
-      }
-
-      onSuccess(paymentIntent, 'card');
-    } catch (err) {
-      setPaymentError(err.message);
-      setIsProcessing(false);
-    }
+    
+    // Simulate payment processing
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    
+    onSuccess({ id: checkoutData.stripe_client_secret }, method);
   };
 
   return (
     <div className="space-y-4">
-      {/* Apple Pay / Google Pay Button */}
-      {paymentRequest && canMakePayment && (
+      {/* Mock Mode Banner */}
+      {isMock && (
+        <Card className="border-blue-200 bg-blue-50">
+          <CardContent className="py-3 flex items-center gap-2">
+            <Shield className="w-5 h-5 text-blue-600" />
+            <div>
+              <p className="font-medium text-blue-800 text-sm">Demo Mode</p>
+              <p className="text-xs text-blue-600">Using simulated payment for testing</p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Apple Pay / Google Pay Button (real Stripe) */}
+      {!isMock && paymentRequest && canMakePayment && (
         <div className="space-y-3">
           <PaymentRequestButtonElement
             options={{ paymentRequest }}
@@ -1745,15 +1734,41 @@ const PaymentForm = ({ checkoutData, onSuccess, onCancel }) => {
         </div>
       )}
 
-      {/* Fallback message when wallets not available */}
-      {canMakePayment === null && (
+      {/* Demo Payment Buttons (for mock mode or when wallets unavailable) */}
+      {(isMock || canMakePayment === false) && !isProcessing && (
+        <div className="space-y-3">
+          <Button
+            className="w-full h-12 bg-black hover:bg-gray-800 text-white"
+            onClick={() => handleDemoPayment('apple_pay')}
+            data-testid="demo-apple-pay-btn"
+          >
+            <span className="mr-2">🍎</span> Pay with Apple Pay
+          </Button>
+          <Button
+            className="w-full h-12 bg-white border-2 border-gray-200 hover:bg-gray-50 text-gray-800"
+            onClick={() => handleDemoPayment('google_pay')}
+            data-testid="demo-google-pay-btn"
+          >
+            <span className="mr-2">🔵</span> Pay with Google Pay
+          </Button>
+          {isMock && (
+            <p className="text-xs text-center text-muted-foreground">
+              Demo buttons simulate Apple Pay / Google Pay flow
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Loading state for real Stripe */}
+      {!isMock && canMakePayment === null && (
         <div className="text-center py-4">
           <RefreshCw className="w-5 h-5 animate-spin mx-auto text-muted-foreground" />
           <p className="text-sm text-muted-foreground mt-2">Checking payment options...</p>
         </div>
       )}
 
-      {canMakePayment === false && (
+      {/* Wallet not available message (real mode only) */}
+      {!isMock && canMakePayment === false && (
         <Card className="border-amber-200 bg-amber-50">
           <CardContent className="py-4 text-center">
             <Wallet className="w-8 h-8 mx-auto text-amber-600 mb-2" />
