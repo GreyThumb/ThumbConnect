@@ -2607,7 +2607,7 @@ async def confirm_payment(checkout_session_id: str, payment_method: Optional[str
     return {
         "status": "completed",
         "checkout_session_id": checkout_session_id,
-        "payment_id": payment_intent.id,
+        "payment_id": session["stripe_payment_intent_id"],
         "payment_method": payment_method or detected_method,
         "amount": session["combined_total"],
         "currency": session["currency"],
