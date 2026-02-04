@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route, useNavigate, useSearchParams } from "react-router-dom";
+import { BrowserRouter, Routes, Route, useNavigate, useSearchParams, Link } from "react-router-dom";
 import axios from "axios";
 import { Toaster, toast } from "sonner";
 import { 
@@ -19,7 +19,14 @@ import {
   Search,
   ChevronLeft,
   ChevronRight,
-  Image as ImageIcon
+  Image as ImageIcon,
+  ShoppingCart,
+  Minus,
+  Plus,
+  Trash2,
+  Store,
+  Copy,
+  Lock
 } from "lucide-react";
 
 // Shadcn UI Components
