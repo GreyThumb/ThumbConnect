@@ -1471,6 +1471,281 @@ async def process_collection_webhook(shop_id: str, payload: Dict):
         upsert=True
     )
 
+async def process_refund_webhook(shop_id: str, shop_domain: str, payload: Dict, background_tasks: BackgroundTasks):
+    """Process refunds/create webhook from Shopify
+    HARD RULES:
+    - Refunds MUST be store-scoped
+    - Refund amount MUST NOT exceed store order total
+    - Refund execution MUST be idempotent
+    - Duplicate webhooks MUST NOT create duplicate refunds
+    """
+    shopify_refund_id = str(payload.get("id", ""))
+    shopify_order_id = str(payload.get("order_id", ""))
+    
+    # Check idempotency - have we processed this refund already?
+    existing_refund = await db.refund_records.find_one(
+        {"shopify_refund_id": shopify_refund_id},
+        {"_id": 0}
+    )
+    if existing_refund:
+        logger.info(f"Refund {shopify_refund_id} already processed, skipping")
+        return
+    
+    # Find our ThumbOrder by shopify_order_id
+    thumb_order = await db.thumb_orders.find_one(
+        {"shopify_order_id": shopify_order_id, "shop_domain": shop_domain},
+        {"_id": 0}
+    )
+    if not thumb_order:
+        logger.warning(f"No ThumbOrder found for Shopify order {shopify_order_id}")
+        return
+    
+    # Calculate refund amount from webhook payload
+    # Shopify sends refund_line_items and transactions
+    refund_amount = 0.0
+    refunded_line_items = []
+    
+    # Get refund line items
+    for line_item in payload.get("refund_line_items", []):
+        subtotal = float(line_item.get("subtotal", 0))
+        refund_amount += subtotal
+        refunded_line_items.append({
+            "line_item_id": str(line_item.get("line_item_id", "")),
+            "quantity": line_item.get("quantity", 0),
+            "subtotal": str(subtotal),
+            "restock_type": line_item.get("restock_type", "")
+        })
+    
+    # Also check transactions for additional amounts (shipping refunds, adjustments)
+    for transaction in payload.get("transactions", []):
+        if transaction.get("kind") == "refund" and transaction.get("status") == "success":
+            # Use the transaction amount if it's more accurate
+            txn_amount = float(transaction.get("amount", 0))
+            if txn_amount > refund_amount:
+                refund_amount = txn_amount
+    
+    # HARD RULE: Refund amount MUST NOT exceed store order total
+    order_total = float(thumb_order.get("order_total", "0"))
+    already_refunded = float(thumb_order.get("refunded_amount", "0"))
+    max_refundable = order_total - already_refunded
+    
+    if refund_amount > max_refundable:
+        logger.warning(f"Refund amount {refund_amount} exceeds max refundable {max_refundable} for order {shopify_order_id}")
+        refund_amount = max_refundable
+    
+    if refund_amount <= 0:
+        logger.info(f"No refund amount to process for order {shopify_order_id}")
+        return
+    
+    # Create RefundRecord
+    refund_record = RefundRecord(
+        shopify_refund_id=shopify_refund_id,
+        shopify_order_id=shopify_order_id,
+        shop_domain=shop_domain,
+        store_id=shop_id,
+        thumb_order_id=thumb_order["id"],
+        payment_id=thumb_order["payment_id"],
+        refund_amount=f"{refund_amount:.2f}",
+        currency=thumb_order.get("currency", "USD"),
+        reason=payload.get("note", "Merchant-initiated refund"),
+        refunded_line_items=refunded_line_items,
+        shopify_created_at=payload.get("created_at"),
+        status=RefundStatus.PENDING
+    )
+    
+    refund_dict = refund_record.model_dump()
+    refund_dict["created_at"] = refund_dict["created_at"].isoformat()
+    if refund_dict.get("processed_at"):
+        refund_dict["processed_at"] = refund_dict["processed_at"].isoformat()
+    await db.refund_records.insert_one(refund_dict)
+    
+    # Execute refund against Stripe (in background)
+    background_tasks.add_task(execute_stripe_refund, refund_record.id, thumb_order["payment_id"], refund_amount)
+    
+    logger.info(f"Refund webhook processed: {shopify_refund_id} for ${refund_amount:.2f}")
+
+async def execute_stripe_refund(refund_record_id: str, payment_id: str, amount: float):
+    """Execute partial refund against original Stripe PaymentIntent
+    HARD RULES:
+    - Refund executed silently (no UI)
+    - Amount is for THIS store only (store-scoped)
+    - Idempotent execution
+    """
+    try:
+        # Get the payment transaction
+        payment = await db.payment_transactions.find_one(
+            {"id": payment_id},
+            {"_id": 0}
+        )
+        if not payment:
+            logger.error(f"Payment {payment_id} not found for refund")
+            await db.refund_records.update_one(
+                {"id": refund_record_id},
+                {"$set": {
+                    "status": RefundStatus.FAILED,
+                    "error_message": "Payment transaction not found"
+                }}
+            )
+            return
+        
+        stripe_payment_intent_id = payment.get("stripe_payment_intent_id", "")
+        
+        # Check if we're in mock mode
+        is_mock_mode = not STRIPE_SECRET_KEY or STRIPE_SECRET_KEY.startswith("sk_test_emergent")
+        
+        stripe_refund_id = None
+        if is_mock_mode:
+            # Mock refund
+            stripe_refund_id = f"re_mock_{secrets.token_hex(12)}"
+            logger.info(f"[MOCK] Stripe refund created: {stripe_refund_id} for ${amount:.2f}")
+        else:
+            # Real Stripe refund
+            try:
+                refund = stripe.Refund.create(
+                    payment_intent=stripe_payment_intent_id,
+                    amount=int(amount * 100),  # Stripe uses cents
+                    reason="requested_by_customer"
+                )
+                stripe_refund_id = refund.id
+                logger.info(f"Stripe refund created: {stripe_refund_id} for ${amount:.2f}")
+            except stripe.error.StripeError as e:
+                logger.error(f"Stripe refund failed: {e}")
+                await db.refund_records.update_one(
+                    {"id": refund_record_id},
+                    {"$set": {
+                        "status": RefundStatus.FAILED,
+                        "error_message": str(e)
+                    }}
+                )
+                return
+        
+        # Update refund record
+        await db.refund_records.update_one(
+            {"id": refund_record_id},
+            {"$set": {
+                "stripe_refund_id": stripe_refund_id,
+                "stripe_refund_status": "succeeded",
+                "status": RefundStatus.COMPLETED,
+                "processed_at": datetime.now(timezone.utc).isoformat()
+            }}
+        )
+        
+        # Update ThumbOrder refund tracking
+        refund_record = await db.refund_records.find_one({"id": refund_record_id}, {"_id": 0})
+        if refund_record:
+            thumb_order = await db.thumb_orders.find_one({"id": refund_record["thumb_order_id"]}, {"_id": 0})
+            if thumb_order:
+                current_refunded = float(thumb_order.get("refunded_amount", "0"))
+                new_refunded = current_refunded + amount
+                order_total = float(thumb_order.get("order_total", "0"))
+                
+                # Determine new status
+                new_status = thumb_order.get("status", "created")
+                if new_refunded >= order_total:
+                    new_status = OrderStatus.REFUNDED
+                elif new_refunded > 0:
+                    new_status = OrderStatus.PARTIALLY_REFUNDED
+                
+                await db.thumb_orders.update_one(
+                    {"id": refund_record["thumb_order_id"]},
+                    {"$set": {
+                        "refunded_amount": f"{new_refunded:.2f}",
+                        "refund_count": thumb_order.get("refund_count", 0) + 1,
+                        "status": new_status,
+                        "updated_at": datetime.now(timezone.utc).isoformat()
+                    }}
+                )
+        
+        logger.info(f"Refund {refund_record_id} completed successfully")
+        
+    except Exception as e:
+        logger.error(f"Error executing refund {refund_record_id}: {e}")
+        await db.refund_records.update_one(
+            {"id": refund_record_id},
+            {"$set": {
+                "status": RefundStatus.FAILED,
+                "error_message": str(e)
+            }}
+        )
+
+async def process_order_updated_webhook(shop_id: str, shop_domain: str, payload: Dict):
+    """Process orders/updated webhook - sync order status changes"""
+    shopify_order_id = str(payload.get("id", ""))
+    
+    # Find our ThumbOrder
+    thumb_order = await db.thumb_orders.find_one(
+        {"shopify_order_id": shopify_order_id, "shop_domain": shop_domain},
+        {"_id": 0}
+    )
+    if not thumb_order:
+        logger.info(f"No ThumbOrder found for order update: {shopify_order_id}")
+        return
+    
+    # Extract status updates
+    updates = {"updated_at": datetime.now(timezone.utc).isoformat()}
+    
+    # Fulfillment status
+    fulfillment_status = payload.get("fulfillment_status")
+    if fulfillment_status:
+        if fulfillment_status == "fulfilled":
+            updates["fulfillment_status"] = FulfillmentStatus.FULFILLED
+            updates["status"] = OrderStatus.FULFILLED
+        elif fulfillment_status == "partial":
+            updates["fulfillment_status"] = FulfillmentStatus.PARTIAL
+            updates["status"] = OrderStatus.PARTIALLY_FULFILLED
+    
+    # Financial status (cancelled orders)
+    financial_status = payload.get("financial_status")
+    if payload.get("cancelled_at"):
+        updates["status"] = OrderStatus.CANCELLED
+    
+    # Update our order
+    if len(updates) > 1:  # More than just updated_at
+        await db.thumb_orders.update_one(
+            {"id": thumb_order["id"]},
+            {"$set": updates}
+        )
+        logger.info(f"ThumbOrder {thumb_order['id']} updated from orders/updated webhook")
+
+async def process_fulfillment_webhook(shop_id: str, shop_domain: str, payload: Dict):
+    """Process fulfillments/create webhook - update shipping/fulfillment status"""
+    shopify_order_id = str(payload.get("order_id", ""))
+    
+    # Find our ThumbOrder
+    thumb_order = await db.thumb_orders.find_one(
+        {"shopify_order_id": shopify_order_id, "shop_domain": shop_domain},
+        {"_id": 0}
+    )
+    if not thumb_order:
+        logger.info(f"No ThumbOrder found for fulfillment: {shopify_order_id}")
+        return
+    
+    # Get fulfillment status
+    fulfillment_status = payload.get("status", "")
+    tracking_number = payload.get("tracking_number", "")
+    tracking_company = payload.get("tracking_company", "")
+    
+    updates = {
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+    
+    if fulfillment_status == "success":
+        # Check if this is a full or partial fulfillment
+        # For simplicity, we'll mark as shipped when any fulfillment is created
+        updates["status"] = OrderStatus.SHIPPED
+        updates["fulfillment_status"] = FulfillmentStatus.FULFILLED
+    
+    # Store tracking info if available
+    if tracking_number:
+        updates["tracking_number"] = tracking_number
+        updates["tracking_company"] = tracking_company
+    
+    await db.thumb_orders.update_one(
+        {"id": thumb_order["id"]},
+        {"$set": updates}
+    )
+    logger.info(f"ThumbOrder {thumb_order['id']} updated with fulfillment info")
+
 @api_router.get("/shopify/status")
 async def get_connection_status(shop_domain: Optional[str] = None):
     """Get connection status and sync stats"""
