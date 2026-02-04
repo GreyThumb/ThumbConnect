@@ -1589,6 +1589,22 @@ class ShopifyIntegrationTester:
         self.test_shipping_free_threshold()
         self.test_shipping_weight_surcharge()
         
+        print("\n" + "=" * 60)
+        print("💳 Starting Checkout & Payment API Tests")
+        print("=" * 60)
+        
+        # Test Checkout endpoints
+        self.test_get_checkout_config()
+        self.test_create_checkout_session()
+        self.test_get_checkout_session()
+        self.test_checkout_session_status()
+        self.test_confirm_checkout_payment()
+        self.test_cancel_checkout()
+        self.test_payment_history()
+        self.test_checkout_session_includes_totals()
+        self.test_payment_confirmation_clears_cart()
+        self.test_snapshots_locked_before_payment()
+        
         # Print summary
         print("=" * 60)
         print(f"📊 Test Summary: {self.tests_passed}/{self.tests_run} tests passed")
