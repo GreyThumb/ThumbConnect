@@ -3,6 +3,30 @@
 ## Original Problem Statement
 Build a production-ready "Connect Shopify" integration for Thumb. Create a Shopify app (OAuth) so sellers can connect their store, install/approve access, and we securely store the shop domain + access token server-side. Use Shopify Admin API (GraphQL preferred) to import the seller's catalog: products, variants, images, pricing, inventory levels, collections, tags, product type, vendor/brand, options (size/color), and any shipping-related fields that exist in Shopify; for reviews/ratings, support ingestion via metafields and a plug-in adapter for common review apps.
 
+## Architecture Clarification (CRITICAL)
+
+**This Emergent app is a MERCHANT INTEGRATION CONSOLE ONLY.**
+
+### What This App Does:
+- Shopify OAuth connection for merchants
+- Product/inventory sync from Shopify
+- Read-only order visibility (orders placed through Thumb)
+- Sync status, activity logs, error monitoring
+- Click-through links to Shopify admin for fulfillment/refunds
+
+### What This App Does NOT Do:
+- No consumer shopping UI
+- No cart page (backend-only headless module)
+- No checkout page
+- No user-facing product browsing
+- No purchasing flows
+
+### AliExpress-Style Architecture:
+- Merchants already have Shopify as their admin
+- Thumb syncs product data and pushes orders INTO Shopify
+- Merchants fulfill orders entirely inside Shopify
+- The Thumb CONSUMER app (browsing, cart, checkout, Apple Pay/Google Pay) is a SEPARATE frontend
+
 ## User Personas
 1. **E-commerce Sellers** - Shopify store owners who want to sync their product catalog with Thumb
 2. **Platform Administrators** - Manage connected stores and monitor sync health
@@ -23,9 +47,10 @@ Build a production-ready "Connect Shopify" integration for Thumb. Create a Shopi
 
 ## Architecture
 - **Backend**: FastAPI (Python) with MongoDB
-- **Frontend**: React with Shadcn/UI components
+- **Frontend**: React with Shadcn/UI components (Merchant Console ONLY)
 - **Queue**: In-memory job queue for background imports
 - **API**: RESTful endpoints with /api prefix
+- **Cart/Checkout**: HEADLESS BACKEND ONLY (no UI in this app)
 
 ## What's Been Implemented (2026-01-24)
 
