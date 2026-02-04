@@ -3274,46 +3274,6 @@ async def get_order(thumb_order_id: str):
     
     return order
 
-@api_router.get("/orders/by-store/{store_id}")
-async def get_orders_by_store(store_id: str, limit: int = Query(50)):
-    """Get orders for a specific store"""
-    
-    orders = await db.thumb_orders.find(
-        {"store_id": store_id},
-        {"_id": 0}
-    ).sort("created_at", -1).limit(limit).to_list(limit)
-    
-    return {
-        "store_id": store_id,
-        "order_count": len(orders),
-        "orders": orders
-    }
-
-@api_router.get("/orders/logs/{payment_id}")
-async def get_order_creation_logs(payment_id: str):
-    """Get order creation logs for debugging"""
-    
-    logs = await db.order_creation_logs.find(
-        {"payment_id": payment_id},
-        {"_id": 0}
-    ).sort("created_at", -1).to_list(100)
-    
-    return {"payment_id": payment_id, "logs": logs}
-
-@api_router.get("/orders/failed")
-async def get_failed_orders(limit: int = Query(50)):
-    """Get all failed orders for admin review"""
-    
-    orders = await db.thumb_orders.find(
-        {"status": OrderStatus.FAILED},
-        {"_id": 0}
-    ).sort("created_at", -1).limit(limit).to_list(limit)
-    
-    return {
-        "failed_count": len(orders),
-        "orders": orders
-    }
-
 @api_router.put("/orders/{thumb_order_id}/fulfillment")
 async def update_fulfillment_status(
     thumb_order_id: str,
