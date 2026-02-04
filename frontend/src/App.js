@@ -306,6 +306,19 @@ const Dashboard = () => {
     }
   }, [activeShopId]);
 
+  const fetchOrders = useCallback(async (page = 1) => {
+    if (!activeShopId) return;
+    try {
+      const response = await axios.get(`${API}/orders/shop/${activeShopId}?page=${page}&limit=20`);
+      setOrders(response.data.orders || []);
+      setOrdersTotal(response.data.total || 0);
+      setOrdersTotalPages(response.data.pages || 1);
+      setOrdersPage(response.data.page || 1);
+    } catch (e) {
+      console.error("Error fetching orders:", e);
+    }
+  }, [activeShopId]);
+
   const loadAllData = useCallback(async () => {
     setIsLoading(true);
     const statusData = await fetchStatus();
@@ -328,8 +341,9 @@ const Dashboard = () => {
       fetchSyncJobs();
       fetchErrorLogs();
       fetchActivity();
+      fetchOrders(1);
     }
-  }, [activeShopId, fetchProducts, fetchCollections, fetchSyncJobs, fetchErrorLogs, fetchActivity, searchQuery]);
+  }, [activeShopId, fetchProducts, fetchCollections, fetchSyncJobs, fetchErrorLogs, fetchActivity, fetchOrders, searchQuery]);
 
   // Poll for sync job updates
   useEffect(() => {
