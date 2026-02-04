@@ -203,7 +203,8 @@ class Cart(BaseModel):
 
 class CartSnapshot(BaseModel):
     """Immutable snapshot of a SINGLE store's cart for checkout
-    HARD RULE: A snapshot contains items from exactly ONE store"""
+    HARD RULE: A snapshot contains items from exactly ONE store
+    HARD RULE: Shipping MUST be calculated and locked before payment"""
     model_config = ConfigDict(extra="ignore")
     id: str = Field(default_factory=lambda: secrets.token_hex(16))
     user_id: str
@@ -216,8 +217,18 @@ class CartSnapshot(BaseModel):
     item_count: int = 0
     subtotal: str = "0.00"
     currency: str = "USD"
+    # SHIPPING - calculated per store, immutable once locked
+    shipping_address: Optional[Dict[str, Any]] = None
+    shipping_cost: Optional[str] = None
+    shipping_label: Optional[str] = None
+    shipping_zone: Optional[str] = None
+    shipping_method: Optional[str] = None
+    total_weight: Optional[float] = None
+    # Combined total (subtotal + shipping)
+    total: Optional[str] = None
     # Status
     status: SnapshotStatus = SnapshotStatus.PENDING
+    shipping_calculated: bool = False
     # Timestamps
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     expires_at: Optional[datetime] = None
