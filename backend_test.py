@@ -1407,6 +1407,24 @@ class ShopifyIntegrationTester:
 
     def test_checkout_session_includes_totals(self):
         """Test checkout session includes combined_subtotal, combined_shipping, combined_total"""
+        # First add some items to demo user's cart
+        demo_items = [
+            {
+                "user_id": "demo-user-001",
+                "store_id": "gamma-sports-store",
+                "shop_domain": "gamma-sports.myshopify.com",
+                "shopify_product_id": "sports123",
+                "shopify_variant_id": "sports456",
+                "product_title": "Demo Sports Item",
+                "quantity": 1,
+                "unit_price": "79.99"
+            }
+        ]
+        
+        # Add items to cart
+        for item in demo_items:
+            self.make_request('POST', '/cart/add', item)
+        
         checkout_request = {
             "user_id": "demo-user-001",
             "shipping_address": {
