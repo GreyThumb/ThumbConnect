@@ -61,6 +61,114 @@ class WebhookTopic(str, Enum):
     INVENTORY_UPDATE = "inventory_levels/update"
     COLLECTIONS_UPDATE = "collections/update"
 
+# ============== CART ENUMS ==============
+class SnapshotStatus(str, Enum):
+    PENDING = "pending"
+    LOCKED = "locked"
+    EXPIRED = "expired"
+
+# ============== CART MODELS (STORE-ISOLATED) ==============
+class CartItem(BaseModel):
+    """A single item in the cart - MUST belong to exactly one store"""
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    # REQUIRED: Store identification (hard boundary)
+    store_id: str  # Internal store ID
+    shop_domain: str  # e.g., "store-name.myshopify.com"
+    # Product identification
+    shopify_product_id: str
+    shopify_variant_id: str
+    # Product details (denormalized for cart display)
+    product_title: str
+    variant_title: Optional[str] = None
+    variant_options: Dict[str, str] = {}  # e.g., {"Size": "M", "Color": "Blue"}
+    image_url: Optional[str] = None
+    # Pricing
+    quantity: int = Field(ge=1, default=1)
+    unit_price: str  # Price per unit as string for precision
+    currency: str = "USD"
+    # Shipping info
+    weight: Optional[float] = None
+    weight_unit: Optional[str] = None
+    requires_shipping: bool = True
+    # Metadata
+    added_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class StoreCart(BaseModel):
+    """Cart items grouped by a single store - enforces store boundary"""
+    model_config = ConfigDict(extra="ignore")
+    store_id: str
+    shop_domain: str
+    items: List[CartItem] = []
+    item_count: int = 0
+    subtotal: str = "0.00"
+    currency: str = "USD"
+
+class Cart(BaseModel):
+    """User's full cart - grouped by stores, NEVER mixed"""
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    user_id: str
+    # Cart is organized as a dict of store_id -> StoreCart
+    # This structure makes it IMPOSSIBLE to mix stores
+    stores: Dict[str, StoreCart] = {}
+    total_items: int = 0
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+class CartSnapshot(BaseModel):
+    """Immutable snapshot of a SINGLE store's cart for checkout
+    HARD RULE: A snapshot contains items from exactly ONE store"""
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    user_id: str
+    cart_id: str
+    # SINGLE STORE - enforced at creation, immutable
+    store_id: str
+    shop_domain: str
+    # Snapshot of items (immutable copy)
+    items: List[CartItem] = []
+    item_count: int = 0
+    subtotal: str = "0.00"
+    currency: str = "USD"
+    # Status
+    status: SnapshotStatus = SnapshotStatus.PENDING
+    # Timestamps
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: Optional[datetime] = None
+
+# ============== CART REQUEST MODELS ==============
+class AddToCartRequest(BaseModel):
+    user_id: str
+    store_id: str
+    shop_domain: str
+    shopify_product_id: str
+    shopify_variant_id: str
+    product_title: str
+    variant_title: Optional[str] = None
+    variant_options: Dict[str, str] = {}
+    image_url: Optional[str] = None
+    quantity: int = Field(ge=1, default=1)
+    unit_price: str
+    currency: str = "USD"
+    weight: Optional[float] = None
+    weight_unit: Optional[str] = None
+    requires_shipping: bool = True
+
+class UpdateQuantityRequest(BaseModel):
+    user_id: str
+    store_id: str  # REQUIRED: Updates are store-scoped
+    item_id: str
+    quantity: int = Field(ge=0)  # 0 = remove item
+
+class RemoveStoreRequest(BaseModel):
+    user_id: str
+    store_id: str  # Remove all items from this store only
+
+class CreateSnapshotRequest(BaseModel):
+    user_id: str
+    store_id: str  # REQUIRED: Snapshot is for ONE store only
+
 # ============== PYDANTIC MODELS ==============
 class ShopConnection(BaseModel):
     model_config = ConfigDict(extra="ignore")
