@@ -568,6 +568,10 @@ const Dashboard = () => {
               <Package className="w-4 h-4 mr-2" />
               Products
             </TabsTrigger>
+            <TabsTrigger value="orders" className="px-4 py-2" data-testid="tab-orders">
+              <ClipboardList className="w-4 h-4 mr-2" />
+              Orders
+            </TabsTrigger>
             <TabsTrigger value="collections" className="px-4 py-2" data-testid="tab-collections">
               <Layers className="w-4 h-4 mr-2" />
               Collections
