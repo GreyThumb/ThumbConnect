@@ -2292,6 +2292,389 @@ async def get_shipping_zones():
         "default_rates": DEFAULT_ZONE_RATES
     }
 
+# ============== CHECKOUT API ENDPOINTS ==============
+
+@api_router.get("/checkout/config")
+async def get_checkout_config():
+    """Get Stripe publishable key and checkout configuration"""
+    return {
+        "stripe_publishable_key": STRIPE_PUBLISHABLE_KEY,
+        "supported_wallets": ["apple_pay", "google_pay"],
+        "currency": "USD",
+        "country": "US"
+    }
+
+@api_router.post("/checkout/create")
+async def create_checkout_session(request: CreateCheckoutRequest):
+    """Create checkout session - locks all store snapshots and creates PaymentIntent
+    HARD RULE: Shipping and cart MUST NOT change after this point"""
+    
+    # Get user's cart
+    cart = await db.carts.find_one({"user_id": request.user_id}, {"_id": 0})
+    if not cart:
+        raise HTTPException(status_code=404, detail="Cart not found")
+    
+    stores = cart.get("stores", {})
+    if not stores:
+        raise HTTPException(status_code=400, detail="Cart is empty")
+    
+    # Create snapshots for each store and lock shipping
+    snapshot_ids = []
+    store_ids = []
+    combined_subtotal = 0.0
+    combined_shipping = 0.0
+    store_details = []
+    
+    for store_id, store_data in stores.items():
+        items = store_data.get("items", [])
+        if not items:
+            continue
+        
+        # Calculate subtotal
+        subtotal = sum(float(item["unit_price"]) * item["quantity"] for item in items)
+        item_count = sum(item["quantity"] for item in items)
+        
+        # Calculate shipping for this store
+        shipping = await calculate_store_shipping(
+            store_id=store_id,
+            shop_domain=store_data.get("shop_domain", ""),
+            items=items,
+            subtotal=subtotal,
+            shipping_address=request.shipping_address,
+            shipping_method=request.shipping_method
+        )
+        
+        total_weight = calculate_total_weight(items)
+        store_total = round(subtotal + shipping.total_shipping_cost, 2)
+        
+        # Create immutable snapshot with shipping locked
+        from datetime import timedelta
+        snapshot = CartSnapshot(
+            user_id=request.user_id,
+            cart_id=cart["id"],
+            store_id=store_id,
+            shop_domain=store_data.get("shop_domain", ""),
+            items=items.copy(),
+            item_count=item_count,
+            subtotal=f"{subtotal:.2f}",
+            currency=store_data.get("currency", "USD"),
+            shipping_address=request.shipping_address.model_dump(),
+            shipping_cost=f"{shipping.total_shipping_cost:.2f}",
+            shipping_label=shipping.shipping_label,
+            shipping_zone=shipping.shipping_zone.value,
+            shipping_method=shipping.shipping_method.value,
+            total_weight=total_weight,
+            total=f"{store_total:.2f}",
+            shipping_calculated=True,
+            status=SnapshotStatus.LOCKED,  # Locked immediately for checkout
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1)  # 1h for checkout
+        )
+        
+        snapshot_dict = snapshot.model_dump()
+        snapshot_dict["created_at"] = snapshot_dict["created_at"].isoformat()
+        snapshot_dict["expires_at"] = snapshot_dict["expires_at"].isoformat()
+        
+        await db.cart_snapshots.insert_one(snapshot_dict)
+        
+        snapshot_ids.append(snapshot.id)
+        store_ids.append(store_id)
+        combined_subtotal += subtotal
+        combined_shipping += shipping.total_shipping_cost
+        
+        store_details.append({
+            "store_id": store_id,
+            "shop_domain": store_data.get("shop_domain", ""),
+            "snapshot_id": snapshot.id,
+            "subtotal": f"{subtotal:.2f}",
+            "shipping_cost": f"{shipping.total_shipping_cost:.2f}",
+            "shipping_label": shipping.shipping_label,
+            "total": f"{store_total:.2f}",
+            "item_count": item_count
+        })
+    
+    if not snapshot_ids:
+        raise HTTPException(status_code=400, detail="No valid items in cart")
+    
+    combined_total = round(combined_subtotal + combined_shipping, 2)
+    
+    # Create Stripe PaymentIntent for combined total
+    try:
+        # Amount must be in cents for Stripe
+        amount_cents = int(combined_total * 100)
+        
+        payment_intent = stripe.PaymentIntent.create(
+            amount=amount_cents,
+            currency="usd",
+            payment_method_types=["card"],  # card includes Apple Pay/Google Pay via Payment Request
+            metadata={
+                "checkout_session_id": secrets.token_hex(16),
+                "user_id": request.user_id,
+                "store_count": str(len(store_ids)),
+                "snapshot_ids": ",".join(snapshot_ids)
+            }
+        )
+        
+        checkout_session_id = payment_intent.metadata["checkout_session_id"]
+        
+    except stripe.error.StripeError as e:
+        logger.error(f"Stripe error: {e}")
+        raise HTTPException(status_code=500, detail=f"Payment setup failed: {str(e)}")
+    
+    # Create checkout session
+    checkout_session = CheckoutSession(
+        id=checkout_session_id,
+        user_id=request.user_id,
+        snapshot_ids=snapshot_ids,
+        store_ids=store_ids,
+        shipping_address=request.shipping_address.model_dump(),
+        combined_subtotal=f"{combined_subtotal:.2f}",
+        combined_shipping=f"{combined_shipping:.2f}",
+        combined_total=f"{combined_total:.2f}",
+        currency="USD",
+        stripe_payment_intent_id=payment_intent.id,
+        stripe_client_secret=payment_intent.client_secret,
+        status=CheckoutStatus.PENDING,
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1)
+    )
+    
+    checkout_dict = checkout_session.model_dump()
+    checkout_dict["created_at"] = checkout_dict["created_at"].isoformat()
+    checkout_dict["expires_at"] = checkout_dict["expires_at"].isoformat() if checkout_dict["expires_at"] else None
+    
+    await db.checkout_sessions.insert_one(checkout_dict)
+    
+    # Create payment transaction record (PENDING)
+    transaction = PaymentTransaction(
+        checkout_session_id=checkout_session_id,
+        user_id=request.user_id,
+        stripe_payment_intent_id=payment_intent.id,
+        amount=combined_total,
+        currency="USD",
+        status="pending",
+        payment_status="pending",
+        metadata={
+            "store_count": len(store_ids),
+            "snapshot_ids": snapshot_ids
+        }
+    )
+    
+    transaction_dict = transaction.model_dump()
+    transaction_dict["created_at"] = transaction_dict["created_at"].isoformat()
+    transaction_dict["updated_at"] = transaction_dict["updated_at"].isoformat()
+    
+    await db.payment_transactions.insert_one(transaction_dict)
+    
+    logger.info(f"Created checkout session {checkout_session_id} with {len(store_ids)} stores, total ${combined_total:.2f}")
+    
+    return {
+        "checkout_session_id": checkout_session_id,
+        "stripe_client_secret": payment_intent.client_secret,
+        "stores": store_details,
+        "summary": {
+            "combined_subtotal": f"{combined_subtotal:.2f}",
+            "combined_shipping": f"{combined_shipping:.2f}",
+            "combined_total": f"{combined_total:.2f}",
+            "currency": "USD",
+            "store_count": len(store_ids),
+            "total_items": sum(s["item_count"] for s in store_details)
+        },
+        "shipping_address": request.shipping_address.model_dump()
+    }
+
+@api_router.get("/checkout/{checkout_session_id}")
+async def get_checkout_session(checkout_session_id: str):
+    """Get checkout session details"""
+    session = await db.checkout_sessions.find_one({"id": checkout_session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=404, detail="Checkout session not found")
+    
+    # Get store details from snapshots
+    snapshots = await db.cart_snapshots.find(
+        {"id": {"$in": session.get("snapshot_ids", [])}},
+        {"_id": 0}
+    ).to_list(100)
+    
+    return {
+        "checkout_session": session,
+        "snapshots": snapshots
+    }
+
+@api_router.post("/checkout/{checkout_session_id}/confirm")
+async def confirm_payment(checkout_session_id: str, payment_method: Optional[str] = None):
+    """Confirm payment was successful - called after Stripe payment completes
+    HARD RULE: Payment MUST be confirmed before any order processing"""
+    
+    # Get checkout session
+    session = await db.checkout_sessions.find_one({"id": checkout_session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=404, detail="Checkout session not found")
+    
+    if session.get("status") == CheckoutStatus.COMPLETED:
+        return {"status": "already_completed", "checkout_session_id": checkout_session_id}
+    
+    # Verify payment with Stripe
+    try:
+        payment_intent = stripe.PaymentIntent.retrieve(session["stripe_payment_intent_id"])
+        
+        if payment_intent.status != "succeeded":
+            # Update status to failed
+            await db.checkout_sessions.update_one(
+                {"id": checkout_session_id},
+                {"$set": {"status": CheckoutStatus.FAILED}}
+            )
+            await db.payment_transactions.update_one(
+                {"checkout_session_id": checkout_session_id},
+                {"$set": {
+                    "status": "failed",
+                    "payment_status": payment_intent.status,
+                    "updated_at": datetime.now(timezone.utc).isoformat()
+                }}
+            )
+            raise HTTPException(status_code=400, detail=f"Payment not confirmed: {payment_intent.status}")
+        
+    except stripe.error.StripeError as e:
+        logger.error(f"Stripe error confirming payment: {e}")
+        raise HTTPException(status_code=500, detail="Failed to verify payment")
+    
+    # Payment is confirmed! Update everything
+    now = datetime.now(timezone.utc)
+    
+    # Detect payment method (Apple Pay / Google Pay / Card)
+    detected_method = "card"
+    if payment_intent.payment_method:
+        try:
+            pm = stripe.PaymentMethod.retrieve(payment_intent.payment_method)
+            if pm.type == "card" and pm.card:
+                wallet = pm.card.get("wallet")
+                if wallet:
+                    wallet_type = wallet.get("type", "")
+                    if "apple" in wallet_type.lower():
+                        detected_method = "apple_pay"
+                    elif "google" in wallet_type.lower():
+                        detected_method = "google_pay"
+        except:
+            pass
+    
+    # Update checkout session
+    await db.checkout_sessions.update_one(
+        {"id": checkout_session_id},
+        {"$set": {
+            "status": CheckoutStatus.COMPLETED,
+            "payment_confirmed": True,
+            "payment_confirmed_at": now.isoformat(),
+            "payment_method": payment_method or detected_method
+        }}
+    )
+    
+    # Update payment transaction
+    await db.payment_transactions.update_one(
+        {"checkout_session_id": checkout_session_id},
+        {"$set": {
+            "status": "completed",
+            "payment_status": "paid",
+            "payment_method": payment_method or detected_method,
+            "updated_at": now.isoformat()
+        }}
+    )
+    
+    # Lock all snapshots as COMPLETED
+    await db.cart_snapshots.update_many(
+        {"id": {"$in": session.get("snapshot_ids", [])}},
+        {"$set": {"status": SnapshotStatus.LOCKED}}
+    )
+    
+    # Clear user's cart after successful payment
+    await db.carts.update_one(
+        {"user_id": session["user_id"]},
+        {"$set": {"stores": {}, "updated_at": now.isoformat()}}
+    )
+    
+    logger.info(f"Payment confirmed for checkout {checkout_session_id}, method: {detected_method}")
+    
+    return {
+        "status": "completed",
+        "checkout_session_id": checkout_session_id,
+        "payment_id": payment_intent.id,
+        "payment_method": payment_method or detected_method,
+        "amount": session["combined_total"],
+        "currency": session["currency"],
+        "confirmed_at": now.isoformat()
+    }
+
+@api_router.get("/checkout/{checkout_session_id}/status")
+async def get_checkout_status(checkout_session_id: str):
+    """Poll checkout status - used for payment confirmation"""
+    session = await db.checkout_sessions.find_one({"id": checkout_session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=404, detail="Checkout session not found")
+    
+    # Check Stripe payment status
+    payment_status = "pending"
+    try:
+        payment_intent = stripe.PaymentIntent.retrieve(session["stripe_payment_intent_id"])
+        payment_status = payment_intent.status
+    except:
+        pass
+    
+    return {
+        "checkout_session_id": checkout_session_id,
+        "status": session.get("status"),
+        "payment_status": payment_status,
+        "payment_confirmed": session.get("payment_confirmed", False),
+        "amount": session.get("combined_total"),
+        "currency": session.get("currency", "USD")
+    }
+
+@api_router.post("/checkout/{checkout_session_id}/cancel")
+async def cancel_checkout(checkout_session_id: str):
+    """Cancel checkout session"""
+    session = await db.checkout_sessions.find_one({"id": checkout_session_id}, {"_id": 0})
+    if not session:
+        raise HTTPException(status_code=404, detail="Checkout session not found")
+    
+    if session.get("payment_confirmed"):
+        raise HTTPException(status_code=400, detail="Cannot cancel - payment already confirmed")
+    
+    # Cancel Stripe PaymentIntent
+    try:
+        stripe.PaymentIntent.cancel(session["stripe_payment_intent_id"])
+    except:
+        pass
+    
+    # Update checkout session
+    await db.checkout_sessions.update_one(
+        {"id": checkout_session_id},
+        {"$set": {"status": CheckoutStatus.CANCELLED}}
+    )
+    
+    # Expire snapshots
+    await db.cart_snapshots.update_many(
+        {"id": {"$in": session.get("snapshot_ids", [])}},
+        {"$set": {"status": SnapshotStatus.EXPIRED}}
+    )
+    
+    # Update transaction
+    await db.payment_transactions.update_one(
+        {"checkout_session_id": checkout_session_id},
+        {"$set": {
+            "status": "cancelled",
+            "payment_status": "cancelled",
+            "updated_at": datetime.now(timezone.utc).isoformat()
+        }}
+    )
+    
+    return {"status": "cancelled", "checkout_session_id": checkout_session_id}
+
+@api_router.get("/payments/history")
+async def get_payment_history(user_id: str = Query(...), limit: int = Query(20)):
+    """Get user's payment history"""
+    transactions = await db.payment_transactions.find(
+        {"user_id": user_id},
+        {"_id": 0}
+    ).sort("created_at", -1).limit(limit).to_list(limit)
+    
+    return {"transactions": transactions}
+
 # Include the router in the main app
 app.include_router(api_router)
 
