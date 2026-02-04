@@ -1271,6 +1271,359 @@ async def disconnect_shop(shop_id: str = Query(...)):
         raise HTTPException(status_code=404, detail="Shop not found")
     return {"status": "disconnected"}
 
+# ============== CART HELPER FUNCTIONS ==============
+def calculate_store_subtotal(items: List[Dict]) -> str:
+    """Calculate subtotal for a store's items"""
+    total = sum(float(item["unit_price"]) * item["quantity"] for item in items)
+    return f"{total:.2f}"
+
+async def get_or_create_cart(user_id: str) -> Dict:
+    """Get existing cart or create new one for user"""
+    cart = await db.carts.find_one({"user_id": user_id}, {"_id": 0})
+    if not cart:
+        cart = Cart(user_id=user_id).model_dump()
+        cart["created_at"] = cart["created_at"].isoformat()
+        cart["updated_at"] = cart["updated_at"].isoformat()
+        cart["stores"] = {}
+        await db.carts.insert_one(cart)
+    return cart
+
+def serialize_cart_item(item: CartItem) -> Dict:
+    """Serialize cart item for storage"""
+    item_dict = item.model_dump()
+    item_dict["added_at"] = item_dict["added_at"].isoformat()
+    return item_dict
+
+# ============== CART API ENDPOINTS ==============
+
+@api_router.get("/cart")
+async def get_cart(user_id: str = Query(...)):
+    """Get user's cart grouped by store"""
+    cart = await get_or_create_cart(user_id)
+    
+    # Calculate totals
+    total_items = 0
+    store_summaries = []
+    
+    for store_id, store_data in cart.get("stores", {}).items():
+        items = store_data.get("items", [])
+        item_count = sum(item["quantity"] for item in items)
+        subtotal = calculate_store_subtotal(items)
+        total_items += item_count
+        
+        store_summaries.append({
+            "store_id": store_id,
+            "shop_domain": store_data.get("shop_domain", ""),
+            "items": items,
+            "item_count": item_count,
+            "subtotal": subtotal,
+            "currency": store_data.get("currency", "USD")
+        })
+    
+    return {
+        "cart_id": cart["id"],
+        "user_id": user_id,
+        "stores": store_summaries,
+        "total_items": total_items,
+        "store_count": len(store_summaries)
+    }
+
+@api_router.post("/cart/add")
+async def add_to_cart(request: AddToCartRequest):
+    """Add item to cart - item is bound to exactly one store"""
+    cart = await get_or_create_cart(request.user_id)
+    
+    # Create cart item
+    cart_item = CartItem(
+        store_id=request.store_id,
+        shop_domain=request.shop_domain,
+        shopify_product_id=request.shopify_product_id,
+        shopify_variant_id=request.shopify_variant_id,
+        product_title=request.product_title,
+        variant_title=request.variant_title,
+        variant_options=request.variant_options,
+        image_url=request.image_url,
+        quantity=request.quantity,
+        unit_price=request.unit_price,
+        currency=request.currency,
+        weight=request.weight,
+        weight_unit=request.weight_unit,
+        requires_shipping=request.requires_shipping
+    )
+    
+    item_dict = serialize_cart_item(cart_item)
+    stores = cart.get("stores", {})
+    
+    # Check if store bucket exists
+    if request.store_id not in stores:
+        stores[request.store_id] = {
+            "store_id": request.store_id,
+            "shop_domain": request.shop_domain,
+            "items": [],
+            "currency": request.currency
+        }
+    
+    # Check if variant already exists in this store's cart
+    store_items = stores[request.store_id]["items"]
+    existing_item = None
+    for idx, item in enumerate(store_items):
+        if item["shopify_variant_id"] == request.shopify_variant_id:
+            existing_item = (idx, item)
+            break
+    
+    if existing_item:
+        # Update quantity of existing item
+        idx, item = existing_item
+        new_quantity = item["quantity"] + request.quantity
+        store_items[idx]["quantity"] = new_quantity
+        store_items[idx]["unit_price"] = request.unit_price  # Update price
+        logger.info(f"Updated cart item quantity: {request.shopify_variant_id} -> {new_quantity}")
+    else:
+        # Add new item
+        store_items.append(item_dict)
+        logger.info(f"Added new cart item: {request.shopify_variant_id}")
+    
+    # Update cart in database
+    await db.carts.update_one(
+        {"user_id": request.user_id},
+        {
+            "$set": {
+                "stores": stores,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }
+        }
+    )
+    
+    return {
+        "status": "added",
+        "item_id": cart_item.id,
+        "store_id": request.store_id,
+        "variant_id": request.shopify_variant_id,
+        "quantity": request.quantity if not existing_item else store_items[existing_item[0]]["quantity"]
+    }
+
+@api_router.put("/cart/quantity")
+async def update_cart_quantity(request: UpdateQuantityRequest):
+    """Update item quantity - MUST specify store_id (store-scoped operation)"""
+    cart = await db.carts.find_one({"user_id": request.user_id}, {"_id": 0})
+    if not cart:
+        raise HTTPException(status_code=404, detail="Cart not found")
+    
+    stores = cart.get("stores", {})
+    if request.store_id not in stores:
+        raise HTTPException(status_code=404, detail="Store not found in cart")
+    
+    store_items = stores[request.store_id]["items"]
+    item_found = False
+    
+    for idx, item in enumerate(store_items):
+        if item["id"] == request.item_id:
+            item_found = True
+            if request.quantity == 0:
+                # Remove item
+                store_items.pop(idx)
+                logger.info(f"Removed cart item: {request.item_id}")
+            else:
+                # Update quantity
+                store_items[idx]["quantity"] = request.quantity
+                logger.info(f"Updated cart item quantity: {request.item_id} -> {request.quantity}")
+            break
+    
+    if not item_found:
+        raise HTTPException(status_code=404, detail="Item not found in store cart")
+    
+    # If store has no items, remove the store bucket
+    if len(store_items) == 0:
+        del stores[request.store_id]
+        logger.info(f"Removed empty store from cart: {request.store_id}")
+    
+    # Update cart
+    await db.carts.update_one(
+        {"user_id": request.user_id},
+        {
+            "$set": {
+                "stores": stores,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }
+        }
+    )
+    
+    return {"status": "updated", "store_id": request.store_id, "quantity": request.quantity}
+
+@api_router.delete("/cart/store")
+async def remove_store_from_cart(request: RemoveStoreRequest):
+    """Remove all items from a specific store - only affects that store"""
+    cart = await db.carts.find_one({"user_id": request.user_id}, {"_id": 0})
+    if not cart:
+        raise HTTPException(status_code=404, detail="Cart not found")
+    
+    stores = cart.get("stores", {})
+    if request.store_id not in stores:
+        raise HTTPException(status_code=404, detail="Store not found in cart")
+    
+    # Get item count before removal for response
+    removed_items = len(stores[request.store_id].get("items", []))
+    shop_domain = stores[request.store_id].get("shop_domain", "")
+    
+    # Remove the store bucket entirely
+    del stores[request.store_id]
+    
+    # Update cart
+    await db.carts.update_one(
+        {"user_id": request.user_id},
+        {
+            "$set": {
+                "stores": stores,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }
+        }
+    )
+    
+    logger.info(f"Removed store {request.store_id} from user {request.user_id} cart ({removed_items} items)")
+    
+    return {
+        "status": "removed",
+        "store_id": request.store_id,
+        "shop_domain": shop_domain,
+        "items_removed": removed_items
+    }
+
+@api_router.delete("/cart/clear")
+async def clear_cart(user_id: str = Query(...)):
+    """Clear entire cart for user"""
+    result = await db.carts.update_one(
+        {"user_id": user_id},
+        {
+            "$set": {
+                "stores": {},
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }
+        }
+    )
+    
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Cart not found")
+    
+    return {"status": "cleared", "user_id": user_id}
+
+@api_router.post("/cart/snapshot")
+async def create_cart_snapshot(request: CreateSnapshotRequest):
+    """Create immutable snapshot for a SINGLE store's cart items.
+    HARD RULE: Snapshot contains items from exactly ONE store - never mixed."""
+    
+    cart = await db.carts.find_one({"user_id": request.user_id}, {"_id": 0})
+    if not cart:
+        raise HTTPException(status_code=404, detail="Cart not found")
+    
+    stores = cart.get("stores", {})
+    if request.store_id not in stores:
+        raise HTTPException(status_code=404, detail="Store not found in cart")
+    
+    store_data = stores[request.store_id]
+    items = store_data.get("items", [])
+    
+    if len(items) == 0:
+        raise HTTPException(status_code=400, detail="Cannot snapshot empty store cart")
+    
+    # VALIDATION: Ensure ALL items belong to the requested store (defense in depth)
+    for item in items:
+        if item.get("store_id") != request.store_id:
+            logger.error(f"Store boundary violation detected! Item {item.get('id')} has store_id {item.get('store_id')} but expected {request.store_id}")
+            raise HTTPException(
+                status_code=500, 
+                detail="Store boundary violation: cart data is corrupted"
+            )
+    
+    # Calculate snapshot totals
+    item_count = sum(item["quantity"] for item in items)
+    subtotal = calculate_store_subtotal(items)
+    
+    # Create immutable snapshot
+    snapshot = CartSnapshot(
+        user_id=request.user_id,
+        cart_id=cart["id"],
+        store_id=request.store_id,
+        shop_domain=store_data.get("shop_domain", ""),
+        items=items.copy(),  # Deep copy to make immutable
+        item_count=item_count,
+        subtotal=subtotal,
+        currency=store_data.get("currency", "USD"),
+        status=SnapshotStatus.PENDING,
+        expires_at=datetime.now(timezone.utc).replace(hour=datetime.now(timezone.utc).hour + 24)  # 24h expiry
+    )
+    
+    snapshot_dict = snapshot.model_dump()
+    snapshot_dict["created_at"] = snapshot_dict["created_at"].isoformat()
+    snapshot_dict["expires_at"] = snapshot_dict["expires_at"].isoformat() if snapshot_dict["expires_at"] else None
+    
+    await db.cart_snapshots.insert_one(snapshot_dict)
+    
+    logger.info(f"Created cart snapshot {snapshot.id} for store {request.store_id} with {item_count} items")
+    
+    return {
+        "snapshot_id": snapshot.id,
+        "store_id": request.store_id,
+        "shop_domain": store_data.get("shop_domain", ""),
+        "item_count": item_count,
+        "subtotal": subtotal,
+        "currency": store_data.get("currency", "USD"),
+        "status": snapshot.status,
+        "created_at": snapshot_dict["created_at"],
+        "expires_at": snapshot_dict["expires_at"]
+    }
+
+@api_router.get("/cart/snapshot/{snapshot_id}")
+async def get_cart_snapshot(snapshot_id: str):
+    """Get a specific cart snapshot"""
+    snapshot = await db.cart_snapshots.find_one({"id": snapshot_id}, {"_id": 0})
+    if not snapshot:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    
+    return snapshot
+
+@api_router.get("/cart/snapshots")
+async def list_cart_snapshots(
+    user_id: str = Query(...),
+    store_id: Optional[str] = None,
+    status: Optional[SnapshotStatus] = None
+):
+    """List cart snapshots for user, optionally filtered by store or status"""
+    query = {"user_id": user_id}
+    if store_id:
+        query["store_id"] = store_id
+    if status:
+        query["status"] = status
+    
+    snapshots = await db.cart_snapshots.find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
+    
+    return {"snapshots": snapshots}
+
+@api_router.put("/cart/snapshot/{snapshot_id}/lock")
+async def lock_cart_snapshot(snapshot_id: str):
+    """Lock a snapshot (typically when checkout begins)"""
+    result = await db.cart_snapshots.update_one(
+        {"id": snapshot_id, "status": SnapshotStatus.PENDING},
+        {"$set": {"status": SnapshotStatus.LOCKED}}
+    )
+    
+    if result.modified_count == 0:
+        raise HTTPException(status_code=400, detail="Snapshot not found or already locked/expired")
+    
+    return {"status": "locked", "snapshot_id": snapshot_id}
+
+@api_router.put("/cart/snapshot/{snapshot_id}/expire")
+async def expire_cart_snapshot(snapshot_id: str):
+    """Mark a snapshot as expired"""
+    result = await db.cart_snapshots.update_one(
+        {"id": snapshot_id},
+        {"$set": {"status": SnapshotStatus.EXPIRED}}
+    )
+    
+    if result.modified_count == 0:
+        raise HTTPException(status_code=404, detail="Snapshot not found")
+    
+    return {"status": "expired", "snapshot_id": snapshot_id}
+
 # Include the router in the main app
 app.include_router(api_router)
 
