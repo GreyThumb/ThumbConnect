@@ -1615,14 +1615,17 @@ const getStripe = async () => {
 // Payment Form Component
 const PaymentForm = ({ checkoutData, onSuccess, onCancel }) => {
   const stripe = useStripe();
-  const elements = useElements();
   const [paymentRequest, setPaymentRequest] = useState(null);
   const [canMakePayment, setCanMakePayment] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentError, setPaymentError] = useState(null);
+  const isMock = checkoutData?.is_mock;
 
   useEffect(() => {
-    if (!stripe || !checkoutData) return;
+    if (!stripe || !checkoutData || isMock) {
+      if (isMock) setCanMakePayment(false);
+      return;
+    }
 
     const pr = stripe.paymentRequest({
       country: 'US',
@@ -1639,6 +1642,8 @@ const PaymentForm = ({ checkoutData, onSuccess, onCancel }) => {
       if (result) {
         setCanMakePayment(result);
         setPaymentRequest(pr);
+      } else {
+        setCanMakePayment(false);
       }
     });
 
