@@ -2086,6 +2086,7 @@ function App() {
           <Route path="/" element={<ConnectPage />} />
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/cart" element={<CartPage />} />
+          <Route path="/checkout" element={<CheckoutPage />} />
         </Routes>
       </BrowserRouter>
     </div>
