@@ -2426,7 +2426,6 @@ async def create_checkout_session(request: CreateCheckoutRequest):
     except stripe.error.StripeError as e:
         logger.warning(f"Stripe error (using mock mode): {e}")
         is_mock = True
-        raise HTTPException(status_code=500, detail=f"Payment setup failed: {str(e)}")
     
     # Create checkout session
     checkout_session = CheckoutSession(
@@ -2439,8 +2438,8 @@ async def create_checkout_session(request: CreateCheckoutRequest):
         combined_shipping=f"{combined_shipping:.2f}",
         combined_total=f"{combined_total:.2f}",
         currency="USD",
-        stripe_payment_intent_id=payment_intent.id,
-        stripe_client_secret=payment_intent.client_secret,
+        stripe_payment_intent_id=payment_intent_id,
+        stripe_client_secret=client_secret,
         status=CheckoutStatus.PENDING,
         expires_at=datetime.now(timezone.utc) + timedelta(hours=1)
     )
@@ -2448,6 +2447,7 @@ async def create_checkout_session(request: CreateCheckoutRequest):
     checkout_dict = checkout_session.model_dump()
     checkout_dict["created_at"] = checkout_dict["created_at"].isoformat()
     checkout_dict["expires_at"] = checkout_dict["expires_at"].isoformat() if checkout_dict["expires_at"] else None
+    checkout_dict["is_mock"] = is_mock
     
     await db.checkout_sessions.insert_one(checkout_dict)
     
@@ -2455,14 +2455,15 @@ async def create_checkout_session(request: CreateCheckoutRequest):
     transaction = PaymentTransaction(
         checkout_session_id=checkout_session_id,
         user_id=request.user_id,
-        stripe_payment_intent_id=payment_intent.id,
+        stripe_payment_intent_id=payment_intent_id,
         amount=combined_total,
         currency="USD",
         status="pending",
         payment_status="pending",
         metadata={
             "store_count": len(store_ids),
-            "snapshot_ids": snapshot_ids
+            "snapshot_ids": snapshot_ids,
+            "is_mock": is_mock
         }
     )
     
@@ -2472,11 +2473,12 @@ async def create_checkout_session(request: CreateCheckoutRequest):
     
     await db.payment_transactions.insert_one(transaction_dict)
     
-    logger.info(f"Created checkout session {checkout_session_id} with {len(store_ids)} stores, total ${combined_total:.2f}")
+    logger.info(f"Created checkout session {checkout_session_id} with {len(store_ids)} stores, total ${combined_total:.2f}, mock={is_mock}")
     
     return {
         "checkout_session_id": checkout_session_id,
-        "stripe_client_secret": payment_intent.client_secret,
+        "stripe_client_secret": client_secret,
+        "is_mock": is_mock,
         "stores": store_details,
         "summary": {
             "combined_subtotal": f"{combined_subtotal:.2f}",
