@@ -265,6 +265,40 @@ class CreateSnapshotRequest(BaseModel):
     user_id: str
     store_id: str  # REQUIRED: Snapshot is for ONE store only
 
+# ============== SHIPPING REQUEST MODELS ==============
+class SetStoreShippingConfigRequest(BaseModel):
+    store_id: str
+    shop_domain: str
+    ship_from_city: str
+    ship_from_state: Optional[str] = None
+    ship_from_postal_code: str
+    ship_from_country: str = "US"
+    ship_from_country_code: str = "US"
+    zone_rates: Optional[Dict[str, Dict[str, float]]] = None
+    weight_surcharge_per_unit: float = 1.50
+    weight_unit: str = "kg"
+    free_shipping_threshold: float = 0.0
+    flat_rate: Optional[float] = None
+
+class CalculateShippingRequest(BaseModel):
+    """Calculate shipping for a single store's cart"""
+    user_id: str
+    store_id: str  # REQUIRED: Shipping is PER STORE
+    shipping_address: Address
+    shipping_method: ShippingMethod = ShippingMethod.STANDARD
+
+class CalculateAllShippingRequest(BaseModel):
+    """Calculate shipping for all stores in cart"""
+    user_id: str
+    shipping_address: Address
+    shipping_method: ShippingMethod = ShippingMethod.STANDARD
+
+class LockShippingRequest(BaseModel):
+    """Lock shipping into snapshot before payment"""
+    snapshot_id: str
+    shipping_address: Address
+    shipping_method: ShippingMethod = ShippingMethod.STANDARD
+
 # ============== PYDANTIC MODELS ==============
 class ShopConnection(BaseModel):
     model_config = ConfigDict(extra="ignore")
