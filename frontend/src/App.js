@@ -1334,70 +1334,216 @@ const CartPage = () => {
                     ))}
                   </div>
 
-                  {/* Store Subtotal */}
+                  {/* Store Subtotal + Shipping */}
                   <Separator className="my-4" />
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">Store Subtotal</span>
-                    <span className="text-xl font-bold text-[#18181B]">
-                      {formatPrice(store.subtotal, store.currency)}
-                    </span>
-                  </div>
+                  {(() => {
+                    const storeShipping = shippingData?.stores?.find(s => s.store_id === store.store_id);
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-sm">
+                          <span className="text-muted-foreground">Subtotal</span>
+                          <span className="font-medium">{formatPrice(store.subtotal, store.currency)}</span>
+                        </div>
+                        {storeShipping && (
+                          <>
+                            <div className="flex items-center justify-between text-sm">
+                              <span className="text-muted-foreground flex items-center gap-1">
+                                <Truck className="w-3 h-3" />
+                                {storeShipping.shipping_label}
+                              </span>
+                              <span className={`font-medium ${storeShipping.is_free_shipping ? 'text-[#008060]' : ''}`}>
+                                {storeShipping.is_free_shipping ? 'FREE' : formatPrice(storeShipping.shipping_cost, store.currency)}
+                              </span>
+                            </div>
+                            {storeShipping.is_free_shipping && storeShipping.free_shipping_reason && (
+                              <p className="text-xs text-[#008060]">{storeShipping.free_shipping_reason}</p>
+                            )}
+                            <p className="text-xs text-muted-foreground">Est. delivery: {storeShipping.estimated_days}</p>
+                            <Separator className="my-2" />
+                            <div className="flex items-center justify-between">
+                              <span className="font-medium">Store Total</span>
+                              <span className="text-xl font-bold text-[#18181B]">
+                                {formatPrice(storeShipping.total, store.currency)}
+                              </span>
+                            </div>
+                          </>
+                        )}
+                        {!storeShipping && (
+                          <div className="flex items-center justify-between">
+                            <span className="text-muted-foreground">Store Subtotal</span>
+                            <span className="text-xl font-bold text-[#18181B]">
+                              {formatPrice(store.subtotal, store.currency)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </CardContent>
               </Card>
             ))}
+            </div>
 
-            {/* Snapshots Section */}
-            {snapshots.length > 0 && (
-              <Card className="border-0 shadow-sm">
-                <CardHeader>
+            {/* Sidebar - Shipping & Summary */}
+            <div className="space-y-6">
+              {/* Shipping Address Card */}
+              <Card className="border-0 shadow-sm sticky top-24">
+                <CardHeader className="pb-4">
                   <CardTitle className="text-lg flex items-center gap-2">
-                    <Lock className="w-5 h-5" />
-                    Checkout Snapshots
+                    <MapPin className="w-5 h-5" />
+                    Ship To
                   </CardTitle>
-                  <CardDescription>
-                    Immutable copies of store carts ready for checkout
-                  </CardDescription>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-4">
                   <div className="space-y-3">
-                    {snapshots.slice(0, 5).map((snapshot) => (
-                      <div 
-                        key={snapshot.id}
-                        className="flex items-center justify-between p-4 border rounded-lg"
-                        data-testid={`snapshot-${snapshot.id}`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <Store className="w-5 h-5 text-muted-foreground" />
-                          <div>
-                            <p className="font-medium">{snapshot.shop_domain}</p>
-                            <p className="text-sm text-muted-foreground">
-                              {snapshot.item_count} items • {formatPrice(snapshot.subtotal, snapshot.currency)}
-                            </p>
+                    <div>
+                      <label className="text-sm text-muted-foreground">City</label>
+                      <Input
+                        value={shippingAddress.city}
+                        onChange={(e) => setShippingAddress({...shippingAddress, city: e.target.value})}
+                        placeholder="City"
+                        data-testid="shipping-city"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-sm text-muted-foreground">State</label>
+                        <Input
+                          value={shippingAddress.state}
+                          onChange={(e) => setShippingAddress({...shippingAddress, state: e.target.value})}
+                          placeholder="State"
+                          data-testid="shipping-state"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-sm text-muted-foreground">ZIP</label>
+                        <Input
+                          value={shippingAddress.postal_code}
+                          onChange={(e) => setShippingAddress({...shippingAddress, postal_code: e.target.value})}
+                          placeholder="ZIP"
+                          data-testid="shipping-zip"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <Separator />
+
+                  {/* Shipping Method */}
+                  <div>
+                    <label className="text-sm text-muted-foreground mb-2 block">Shipping Method</label>
+                    <div className="space-y-2">
+                      {[
+                        { id: 'standard', label: 'Standard', desc: 'Economical' },
+                        { id: 'express', label: 'Express', desc: 'Faster delivery' },
+                        { id: 'overnight', label: 'Overnight', desc: 'Next day' }
+                      ].map((method) => (
+                        <div
+                          key={method.id}
+                          className={`flex items-center gap-3 p-3 border rounded-lg cursor-pointer transition-colors ${
+                            selectedMethod === method.id ? 'border-[#008060] bg-[#008060]/5' : 'hover:bg-muted/50'
+                          }`}
+                          onClick={() => setSelectedMethod(method.id)}
+                          data-testid={`shipping-method-${method.id}`}
+                        >
+                          <div className={`w-4 h-4 rounded-full border-2 ${
+                            selectedMethod === method.id ? 'border-[#008060] bg-[#008060]' : 'border-muted-foreground'
+                          }`}>
+                            {selectedMethod === method.id && (
+                              <div className="w-full h-full flex items-center justify-center">
+                                <div className="w-1.5 h-1.5 bg-white rounded-full" />
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex-1">
+                            <p className="font-medium text-sm">{method.label}</p>
+                            <p className="text-xs text-muted-foreground">{method.desc}</p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-3">
+                      ))}
+                    </div>
+                  </div>
+
+                  <Separator />
+
+                  {/* Order Summary */}
+                  {shippingData?.summary && (
+                    <div className="space-y-3">
+                      <h4 className="font-medium flex items-center gap-2">
+                        <Truck className="w-4 h-4" />
+                        Order Summary
+                      </h4>
+                      <div className="space-y-2 text-sm">
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Items ({shippingData.summary.total_items})</span>
+                          <span>{formatPrice(shippingData.summary.combined_subtotal)}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Shipping ({shippingData.summary.store_count} stores)</span>
+                          <span className={parseFloat(shippingData.summary.combined_shipping) === 0 ? 'text-[#008060]' : ''}>
+                            {parseFloat(shippingData.summary.combined_shipping) === 0 ? 'FREE' : formatPrice(shippingData.summary.combined_shipping)}
+                          </span>
+                        </div>
+                        <Separator />
+                        <div className="flex justify-between text-base font-bold">
+                          <span>Total</span>
+                          <span>{formatPrice(shippingData.summary.combined_total)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {isCalculatingShipping && (
+                    <div className="flex items-center justify-center py-4">
+                      <RefreshCw className="w-5 h-5 animate-spin text-muted-foreground" />
+                      <span className="ml-2 text-sm text-muted-foreground">Calculating shipping...</span>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Snapshots Section */}
+              {snapshots.length > 0 && (
+                <Card className="border-0 shadow-sm">
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Lock className="w-4 h-4" />
+                      Checkout Snapshots
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="space-y-2">
+                      {snapshots.slice(0, 3).map((snapshot) => (
+                        <div 
+                          key={snapshot.id}
+                          className="flex items-center justify-between p-3 border rounded-lg text-sm"
+                          data-testid={`snapshot-${snapshot.id}`}
+                        >
+                          <div>
+                            <p className="font-medium truncate max-w-[120px]">{snapshot.shop_domain}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {formatPrice(snapshot.total || snapshot.subtotal)}
+                            </p>
+                          </div>
                           <Badge 
                             variant="outline" 
-                            className={
+                            className={`text-xs ${
                               snapshot.status === 'locked' 
                                 ? 'bg-blue-50 text-blue-600' 
                                 : snapshot.status === 'expired'
                                 ? 'bg-red-50 text-red-600'
                                 : 'bg-yellow-50 text-yellow-600'
-                            }
+                            }`}
                           >
-                            {snapshot.status}
+                            {snapshot.shipping_calculated ? '✓ Ship' : snapshot.status}
                           </Badge>
-                          <p className="text-xs text-muted-foreground mono-text">
-                            {snapshot.id.slice(0, 8)}...
-                          </p>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            )}
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+            </div>
           </div>
         )}
       </main>
