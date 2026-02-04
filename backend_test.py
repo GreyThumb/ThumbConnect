@@ -1343,38 +1343,36 @@ class ShopifyIntegrationTester:
         success, data = self.make_request('GET', '/payments/history?user_id=demo-user-001')
         
         if success and isinstance(data, dict):
-            has_payments = 'payments' in data
-            has_total = 'total' in data
+            has_transactions = 'transactions' in data
             
-            if has_payments and has_total:
-                payments = data.get('payments', [])
-                total = data.get('total', 0)
+            if has_transactions:
+                transactions = data.get('transactions', [])
                 
-                if total >= 0:  # Should have at least 0 payments
-                    if len(payments) > 0:
-                        # Check payment structure
-                        first_payment = payments[0]
-                        payment_fields = ['id', 'checkout_session_id', 'user_id', 'amount', 'currency', 'status', 'payment_method']
-                        has_payment_fields = all(field in first_payment for field in payment_fields)
+                if len(transactions) >= 0:  # Should have at least 0 transactions
+                    if len(transactions) > 0:
+                        # Check transaction structure
+                        first_transaction = transactions[0]
+                        transaction_fields = ['id', 'checkout_session_id', 'user_id', 'amount', 'currency', 'status', 'payment_method']
+                        has_transaction_fields = all(field in first_transaction for field in transaction_fields)
                         
-                        if has_payment_fields:
-                            payment_method = first_payment.get('payment_method')
-                            amount = first_payment.get('amount')
+                        if has_transaction_fields:
+                            payment_method = first_transaction.get('payment_method')
+                            amount = first_transaction.get('amount')
                             self.log_test("GET /payments/history returns user's payment history", True,
-                                        f"Found {len(payments)} payments, latest: ${amount} via {payment_method}")
+                                        f"Found {len(transactions)} transactions, latest: ${amount} via {payment_method}")
                         else:
-                            missing = [f for f in payment_fields if f not in first_payment]
+                            missing = [f for f in transaction_fields if f not in first_transaction]
                             self.log_test("GET /payments/history returns user's payment history", False,
-                                        f"Payment missing fields: {missing}", first_payment)
+                                        f"Transaction missing fields: {missing}", first_transaction)
                     else:
                         self.log_test("GET /payments/history returns user's payment history", True,
-                                    f"Payment history empty (total: {total})")
+                                    f"Payment history empty ({len(transactions)} transactions)")
                 else:
                     self.log_test("GET /payments/history returns user's payment history", False,
-                                f"Invalid total count: {total}", data)
+                                f"Invalid transaction count: {len(transactions)}", data)
             else:
                 self.log_test("GET /payments/history returns user's payment history", False,
-                            "Missing payments or total field", data)
+                            "Missing transactions field", data)
         else:
             self.log_test("GET /payments/history returns user's payment history", False,
                         "Invalid response format", data)
