@@ -305,6 +305,73 @@ class LockShippingRequest(BaseModel):
     shipping_address: Address
     shipping_method: ShippingMethod = ShippingMethod.STANDARD
 
+# ============== CHECKOUT ENUMS & MODELS ==============
+class CheckoutStatus(str, Enum):
+    PENDING = "pending"
+    PAYMENT_STARTED = "payment_started"
+    PAYMENT_CONFIRMED = "payment_confirmed"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+class PaymentMethod(str, Enum):
+    APPLE_PAY = "apple_pay"
+    GOOGLE_PAY = "google_pay"
+    CARD = "card"
+
+class CheckoutSession(BaseModel):
+    """Checkout session - combines all store snapshots for single payment"""
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    user_id: str
+    # Snapshots included (one per store, already locked)
+    snapshot_ids: List[str] = []
+    store_ids: List[str] = []
+    # Shipping address (confirmed, immutable)
+    shipping_address: Dict[str, Any] = {}
+    # Totals (calculated from snapshots, immutable once payment starts)
+    combined_subtotal: str = "0.00"
+    combined_shipping: str = "0.00"
+    combined_total: str = "0.00"
+    currency: str = "USD"
+    # Stripe payment
+    stripe_payment_intent_id: Optional[str] = None
+    stripe_client_secret: Optional[str] = None
+    payment_method: Optional[str] = None
+    # Status
+    status: CheckoutStatus = CheckoutStatus.PENDING
+    payment_confirmed: bool = False
+    payment_confirmed_at: Optional[datetime] = None
+    # Timestamps
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: Optional[datetime] = None
+
+class PaymentTransaction(BaseModel):
+    """Record of payment transaction"""
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    checkout_session_id: str
+    user_id: str
+    stripe_payment_intent_id: str
+    amount: float
+    currency: str = "USD"
+    payment_method: Optional[str] = None
+    status: str = "pending"
+    payment_status: str = "pending"
+    metadata: Dict[str, Any] = {}
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+# ============== CHECKOUT REQUEST MODELS ==============
+class CreateCheckoutRequest(BaseModel):
+    user_id: str
+    shipping_address: Address
+    shipping_method: ShippingMethod = ShippingMethod.STANDARD
+
+class ConfirmPaymentRequest(BaseModel):
+    checkout_session_id: str
+    payment_method: PaymentMethod
+
 # ============== PYDANTIC MODELS ==============
 class ShopConnection(BaseModel):
     model_config = ConfigDict(extra="ignore")
