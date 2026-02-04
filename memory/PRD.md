@@ -234,3 +234,61 @@ Added per-store shipping calculation engine with zone-based pricing for marketpl
 - Address validation
 - Checkout UI
 - Payment processing
+
+---
+
+## Checkout + Apple Pay / Google Pay (2026-02-04)
+
+### Overview
+Built checkout flow with Apple Pay and Google Pay wallet support using Stripe Payment Request API.
+
+### Hard Rules Enforced
+1. ✅ ONE PaymentIntent for combined total across all stores
+2. ✅ Payment MUST be confirmed before any order processing
+3. ✅ No order creation if payment not confirmed
+4. ✅ Shipping and cart snapshot IMMUTABLE after checkout starts
+5. ✅ Cart cleared only after successful payment
+
+### Checkout API Endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| /api/checkout/config | GET | Stripe publishable key & config |
+| /api/checkout/create | POST | Create session, lock snapshots, create PaymentIntent |
+| /api/checkout/{id} | GET | Get checkout session details |
+| /api/checkout/{id}/confirm | POST | Confirm payment after Stripe completion |
+| /api/checkout/{id}/status | GET | Poll payment status |
+| /api/checkout/{id}/cancel | POST | Cancel checkout |
+| /api/payments/history | GET | User's payment history |
+
+### Checkout Flow
+1. User clicks "Proceed to Checkout" from cart
+2. Backend creates locked snapshots for each store
+3. Backend creates ONE Stripe PaymentIntent for combined total
+4. Frontend shows order review by store
+5. User pays with Apple Pay or Google Pay (or demo buttons)
+6. Backend confirms payment with Stripe
+7. On success: cart cleared, snapshots locked, transaction recorded
+
+### Data Models
+- **CheckoutSession**: Combines all store snapshots for single payment
+- **PaymentTransaction**: Records payment details and status
+
+### Frontend Features
+- Order review showing items grouped by store
+- Per-store subtotals and shipping costs
+- Shipping address confirmation
+- Apple Pay / Google Pay buttons (via Stripe Payment Request)
+- Demo payment buttons (for testing without real Stripe)
+- Payment success confirmation screen
+
+### Mock Mode
+When Stripe API key is invalid/test, system uses mock mode:
+- Creates mock PaymentIntent IDs
+- Demo Apple Pay / Google Pay buttons work
+- Payment confirmation simulated
+- All flows work for testing purposes
+
+### Not Implemented (Out of Scope)
+- Shopify order creation
+- Refunds
+- Seller dashboard for orders
