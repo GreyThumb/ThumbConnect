@@ -366,8 +366,85 @@ Idempotency key = SHA256(payment_id + ":" + store_id)[:32]
 - Retry mechanism for failed orders
 - Error details preserved for debugging
 
+---
+
+## Seller Dashboard - Orders Tab + Refund Automation (2026-02-04)
+
+### Overview
+Built Orders tab in seller dashboard with order visibility and automatic refund execution from Shopify webhooks.
+
+### Hard Rules Enforced
+1. ✅ Seller NEVER sees another store's orders (store isolation)
+2. ✅ Refunds are store-scoped
+3. ✅ Refund amount MUST NOT exceed store order total
+4. ✅ Refund execution MUST be idempotent (shopify_refund_id)
+5. ✅ Duplicate webhooks MUST NOT create duplicate refunds
+
+### Orders API Endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| /api/orders/shop/{shop_id} | GET | Get orders for seller's shop (paginated) |
+| /api/refunds/shop/{shop_id} | GET | Get refund records for shop |
+| /api/refunds/{refund_id} | GET | Get single refund record |
+
+### Webhook Handlers Added
+| Topic | Handler | Description |
+|-------|---------|-------------|
+| refunds/create | process_refund_webhook | Detects refund, calculates amount, executes Stripe refund |
+| orders/updated | process_order_updated_webhook | Syncs order status changes from Shopify |
+| fulfillments/create | process_fulfillment_webhook | Updates fulfillment/shipping status |
+
+### Data Models Added
+
+**RefundRecord** - Records processed refunds from Shopify:
+- shopify_refund_id (idempotency key)
+- shopify_order_id, shop_domain, store_id
+- thumb_order_id, payment_id
+- refund_amount, currency, reason
+- refunded_line_items
+- stripe_refund_id, stripe_refund_status
+- status: pending | completed | failed
+
+**ThumbOrder Updated** - Added refund tracking:
+- refunded_amount (total refunded for this order)
+- refund_count
+
+### Order Statuses
+- pending, created, failed
+- partially_fulfilled, fulfilled, shipped
+- refunded, partially_refunded
+- cancelled
+
+### Frontend Features
+- Orders tab in seller dashboard
+- Paginated order list with headers: Order ID, Customer, Items, Shipping, Total, Status, Shopify
+- Status badges with color coding:
+  - Green: created, fulfilled, shipped
+  - Orange: refunded, partially_refunded
+  - Red: failed, cancelled
+  - Yellow: pending
+- Click order row to open Order Detail Dialog
+- Order Detail Dialog shows:
+  - Status badge with "View in Shopify" link
+  - Order info grid (Shopify order, fulfillment, created, payment ID)
+  - Customer section (name, email, phone)
+  - Shipping section (address, method)
+  - Line items table
+  - Order totals with refund amount (if refunded)
+
+### Refund Flow
+1. Merchant initiates refund in Shopify Admin
+2. Shopify sends `refunds/create` webhook
+3. Thumb receives webhook, validates HMAC
+4. Finds ThumbOrder by shopify_order_id
+5. Checks idempotency (shopify_refund_id)
+6. Calculates refund amount (capped at order total)
+7. Creates RefundRecord with status=pending
+8. Executes Stripe partial refund (background task)
+9. Updates RefundRecord with stripe_refund_id
+10. Updates ThumbOrder refunded_amount and status
+
 ### Not Implemented (Out of Scope)
-- Payment UI (already built)
-- Shipping calculation (already built)
-- Refunds
-- Seller dashboard for orders
+- User-facing refund UI (merchants control refunds in Shopify)
+- Full refund flow (only partial refunds supported)
+- Real Stripe/Shopify API calls (MOCKED due to placeholder keys)
