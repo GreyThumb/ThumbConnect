@@ -33,7 +33,12 @@ import {
   MapPin,
   CreditCard,
   Wallet,
-  Shield
+  Shield,
+  ClipboardList,
+  ExternalLink as ExternalLinkIcon,
+  DollarSign,
+  RotateCcw,
+  User
 } from "lucide-react";
 
 // Shadcn UI Components
