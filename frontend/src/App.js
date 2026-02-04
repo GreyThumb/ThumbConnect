@@ -215,6 +215,11 @@ const Dashboard = () => {
   const [syncJobs, setSyncJobs] = useState([]);
   const [errorLogs, setErrorLogs] = useState([]);
   const [activity, setActivity] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [ordersPage, setOrdersPage] = useState(1);
+  const [ordersTotalPages, setOrdersTotalPages] = useState(1);
+  const [ordersTotal, setOrdersTotal] = useState(0);
+  const [selectedOrder, setSelectedOrder] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSyncing, setIsSyncing] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
