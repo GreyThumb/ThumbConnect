@@ -2049,6 +2049,25 @@ class ShopifyIntegrationTester:
         self.test_payment_confirmation_clears_cart()
         self.test_snapshots_locked_before_payment()
         
+        print("\n" + "=" * 60)
+        print("📦 Starting Shopify Order Fan-Out API Tests")
+        print("=" * 60)
+        
+        # Test Order endpoints
+        self.test_create_orders_from_payment()
+        self.test_create_orders_endpoint_structure()
+        self.test_retry_failed_order()
+        self.test_get_orders_by_payment()
+        self.test_get_orders_by_store()
+        self.test_get_single_order()
+        self.test_get_failed_orders()
+        self.test_get_order_creation_logs()
+        self.test_update_fulfillment_status()
+        self.test_order_idempotency_key_generation()
+        self.test_order_store_isolation()
+        self.test_order_financial_fields()
+        self.test_shopify_api_failure_handling()
+        
         # Print summary
         print("=" * 60)
         print(f"📊 Test Summary: {self.tests_passed}/{self.tests_run} tests passed")
