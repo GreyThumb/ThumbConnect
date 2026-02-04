@@ -977,6 +977,406 @@ const Dashboard = () => {
   );
 };
 
+// ============== CART PAGE (MULTI-STORE) ==============
+const CartPage = () => {
+  const [cart, setCart] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [snapshots, setSnapshots] = useState([]);
+  const [removeStoreDialog, setRemoveStoreDialog] = useState(null);
+  const navigate = useNavigate();
+  
+  // Demo user ID - in production, get from auth
+  const USER_ID = "demo-user-001";
+
+  const fetchCart = useCallback(async () => {
+    try {
+      const response = await axios.get(`${API}/cart?user_id=${USER_ID}`);
+      setCart(response.data);
+    } catch (e) {
+      console.error("Error fetching cart:", e);
+      toast.error("Failed to load cart");
+    }
+    setIsLoading(false);
+  }, []);
+
+  const fetchSnapshots = useCallback(async () => {
+    try {
+      const response = await axios.get(`${API}/cart/snapshots?user_id=${USER_ID}`);
+      setSnapshots(response.data.snapshots || []);
+    } catch (e) {
+      console.error("Error fetching snapshots:", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchCart();
+    fetchSnapshots();
+  }, [fetchCart, fetchSnapshots]);
+
+  const updateQuantity = async (storeId, itemId, newQuantity) => {
+    try {
+      await axios.put(`${API}/cart/quantity`, {
+        user_id: USER_ID,
+        store_id: storeId,
+        item_id: itemId,
+        quantity: newQuantity
+      });
+      fetchCart();
+      if (newQuantity === 0) {
+        toast.success("Item removed from cart");
+      }
+    } catch (e) {
+      console.error("Error updating quantity:", e);
+      toast.error("Failed to update quantity");
+    }
+  };
+
+  const removeStore = async (storeId) => {
+    try {
+      await axios.delete(`${API}/cart/store`, {
+        data: { user_id: USER_ID, store_id: storeId }
+      });
+      fetchCart();
+      toast.success("Store removed from cart");
+    } catch (e) {
+      console.error("Error removing store:", e);
+      toast.error("Failed to remove store");
+    }
+    setRemoveStoreDialog(null);
+  };
+
+  const createSnapshot = async (storeId) => {
+    try {
+      const response = await axios.post(`${API}/cart/snapshot`, {
+        user_id: USER_ID,
+        store_id: storeId
+      });
+      toast.success(`Checkout snapshot created for ${response.data.shop_domain}`);
+      fetchSnapshots();
+    } catch (e) {
+      console.error("Error creating snapshot:", e);
+      toast.error(e.response?.data?.detail || "Failed to create snapshot");
+    }
+  };
+
+  const clearCart = async () => {
+    try {
+      await axios.delete(`${API}/cart/clear?user_id=${USER_ID}`);
+      fetchCart();
+      toast.success("Cart cleared");
+    } catch (e) {
+      console.error("Error clearing cart:", e);
+      toast.error("Failed to clear cart");
+    }
+  };
+
+  const formatPrice = (price, currency = "USD") => {
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: currency
+    }).format(parseFloat(price));
+  };
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white">
+        <RefreshCw className="w-8 h-8 animate-spin text-[#008060]" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#F8F9FA]">
+      {/* Header */}
+      <header className="bg-white border-b border-border sticky top-0 z-50">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Link to="/dashboard" className="flex items-center gap-3 hover:opacity-80 transition-opacity">
+              <div className="w-10 h-10 bg-[#008060]/10 rounded-lg flex items-center justify-center">
+                <ShoppingBag className="w-5 h-5 text-[#008060]" />
+              </div>
+              <div>
+                <h1 className="text-xl font-bold text-[#18181B]">Thumb</h1>
+                <p className="text-sm text-muted-foreground">Multi-Store Cart</p>
+              </div>
+            </Link>
+          </div>
+          <div className="flex items-center gap-3">
+            <Badge variant="outline" className="px-3 py-1">
+              <ShoppingCart className="w-4 h-4 mr-2" />
+              {cart?.total_items || 0} items
+            </Badge>
+            {cart?.store_count > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={clearCart}
+                className="text-red-600 hover:bg-red-50"
+                data-testid="clear-cart-btn"
+              >
+                <Trash2 className="w-4 h-4 mr-1" />
+                Clear All
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-6 py-8">
+        {/* Empty Cart State */}
+        {(!cart?.stores || cart.stores.length === 0) ? (
+          <Card className="border-0 shadow-sm">
+            <CardContent className="flex flex-col items-center justify-center py-16">
+              <ShoppingCart className="w-16 h-16 text-muted-foreground mb-4" />
+              <h2 className="text-xl font-semibold text-[#18181B] mb-2">Your cart is empty</h2>
+              <p className="text-muted-foreground mb-6">Add items from different stores to your cart</p>
+              <Button onClick={() => navigate('/dashboard')} className="btn-shopify" data-testid="browse-products-btn">
+                <Package className="w-4 h-4 mr-2" />
+                Browse Products
+              </Button>
+            </CardContent>
+          </Card>
+        ) : (
+          <div className="space-y-6">
+            {/* Store Boundary Notice */}
+            <Card className="border-[#008060]/20 bg-[#008060]/5 border-0 shadow-sm">
+              <CardContent className="flex items-center gap-3 py-4">
+                <Store className="w-5 h-5 text-[#008060]" />
+                <div>
+                  <p className="font-medium text-[#18181B]">
+                    Cart items from {cart.store_count} store{cart.store_count > 1 ? 's' : ''}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    Each store must be checked out separately to ensure proper fulfillment
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Store-Grouped Carts */}
+            {cart.stores.map((store) => (
+              <Card key={store.store_id} className="border-0 shadow-sm" data-testid={`store-cart-${store.store_id}`}>
+                <CardHeader className="pb-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 bg-muted rounded-lg flex items-center justify-center">
+                        <Store className="w-5 h-5 text-muted-foreground" />
+                      </div>
+                      <div>
+                        <CardTitle className="text-lg">{store.shop_domain}</CardTitle>
+                        <CardDescription>
+                          {store.item_count} item{store.item_count !== 1 ? 's' : ''} • {formatPrice(store.subtotal, store.currency)}
+                        </CardDescription>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => createSnapshot(store.store_id)}
+                        className="text-[#008060] border-[#008060] hover:bg-[#008060]/10"
+                        data-testid={`snapshot-btn-${store.store_id}`}
+                      >
+                        <Copy className="w-4 h-4 mr-1" />
+                        Create Snapshot
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setRemoveStoreDialog(store)}
+                        className="text-red-600 hover:bg-red-50"
+                        data-testid={`remove-store-btn-${store.store_id}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </Button>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-4">
+                    {store.items.map((item) => (
+                      <div 
+                        key={item.id}
+                        className="flex items-center gap-4 p-4 border rounded-lg hover:bg-muted/50 transition-colors"
+                        data-testid={`cart-item-${item.id}`}
+                      >
+                        {/* Product Image */}
+                        {item.image_url ? (
+                          <img 
+                            src={item.image_url} 
+                            alt={item.product_title}
+                            className="w-16 h-16 object-cover rounded-md border"
+                          />
+                        ) : (
+                          <div className="w-16 h-16 bg-muted rounded-md flex items-center justify-center">
+                            <Package className="w-8 h-8 text-muted-foreground" />
+                          </div>
+                        )}
+
+                        {/* Product Info */}
+                        <div className="flex-1 min-w-0">
+                          <h4 className="font-medium text-[#18181B] truncate">{item.product_title}</h4>
+                          {item.variant_title && (
+                            <p className="text-sm text-muted-foreground">{item.variant_title}</p>
+                          )}
+                          {Object.keys(item.variant_options || {}).length > 0 && (
+                            <div className="flex flex-wrap gap-1 mt-1">
+                              {Object.entries(item.variant_options).map(([key, value]) => (
+                                <Badge key={key} variant="secondary" className="text-xs">
+                                  {key}: {value}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                          <p className="text-xs text-muted-foreground mt-1 mono-text">
+                            SKU: {item.shopify_variant_id}
+                          </p>
+                        </div>
+
+                        {/* Price */}
+                        <div className="text-right">
+                          <p className="font-semibold text-[#18181B]">
+                            {formatPrice(item.unit_price, item.currency)}
+                          </p>
+                          <p className="text-xs text-muted-foreground">per item</p>
+                        </div>
+
+                        {/* Quantity Controls */}
+                        <div className="flex items-center gap-2">
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={() => updateQuantity(store.store_id, item.id, item.quantity - 1)}
+                            data-testid={`decrease-qty-${item.id}`}
+                          >
+                            <Minus className="w-4 h-4" />
+                          </Button>
+                          <span className="w-8 text-center font-medium">{item.quantity}</span>
+                          <Button
+                            variant="outline"
+                            size="icon"
+                            className="h-8 w-8"
+                            onClick={() => updateQuantity(store.store_id, item.id, item.quantity + 1)}
+                            data-testid={`increase-qty-${item.id}`}
+                          >
+                            <Plus className="w-4 h-4" />
+                          </Button>
+                        </div>
+
+                        {/* Line Total */}
+                        <div className="text-right min-w-[80px]">
+                          <p className="font-bold text-[#18181B]">
+                            {formatPrice(parseFloat(item.unit_price) * item.quantity, item.currency)}
+                          </p>
+                        </div>
+
+                        {/* Remove */}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-red-600 hover:bg-red-50"
+                          onClick={() => updateQuantity(store.store_id, item.id, 0)}
+                          data-testid={`remove-item-${item.id}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Store Subtotal */}
+                  <Separator className="my-4" />
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Store Subtotal</span>
+                    <span className="text-xl font-bold text-[#18181B]">
+                      {formatPrice(store.subtotal, store.currency)}
+                    </span>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+
+            {/* Snapshots Section */}
+            {snapshots.length > 0 && (
+              <Card className="border-0 shadow-sm">
+                <CardHeader>
+                  <CardTitle className="text-lg flex items-center gap-2">
+                    <Lock className="w-5 h-5" />
+                    Checkout Snapshots
+                  </CardTitle>
+                  <CardDescription>
+                    Immutable copies of store carts ready for checkout
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="space-y-3">
+                    {snapshots.slice(0, 5).map((snapshot) => (
+                      <div 
+                        key={snapshot.id}
+                        className="flex items-center justify-between p-4 border rounded-lg"
+                        data-testid={`snapshot-${snapshot.id}`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <Store className="w-5 h-5 text-muted-foreground" />
+                          <div>
+                            <p className="font-medium">{snapshot.shop_domain}</p>
+                            <p className="text-sm text-muted-foreground">
+                              {snapshot.item_count} items • {formatPrice(snapshot.subtotal, snapshot.currency)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <Badge 
+                            variant="outline" 
+                            className={
+                              snapshot.status === 'locked' 
+                                ? 'bg-blue-50 text-blue-600' 
+                                : snapshot.status === 'expired'
+                                ? 'bg-red-50 text-red-600'
+                                : 'bg-yellow-50 text-yellow-600'
+                            }
+                          >
+                            {snapshot.status}
+                          </Badge>
+                          <p className="text-xs text-muted-foreground mono-text">
+                            {snapshot.id.slice(0, 8)}...
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        )}
+      </main>
+
+      {/* Remove Store Confirmation */}
+      <AlertDialog open={!!removeStoreDialog} onOpenChange={() => setRemoveStoreDialog(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Remove Store from Cart?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will remove all items from {removeStoreDialog?.shop_domain}. Other stores in your cart will not be affected.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction 
+              onClick={() => removeStore(removeStoreDialog?.store_id)}
+              className="bg-red-600 hover:bg-red-700"
+            >
+              Remove Store
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+};
+
 // ============== MAIN APP ==============
 function App() {
   return (
