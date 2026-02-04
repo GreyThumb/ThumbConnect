@@ -1184,21 +1184,23 @@ const CartPage = () => {
             </CardContent>
           </Card>
         ) : (
-          <div className="space-y-6">
-            {/* Store Boundary Notice */}
-            <Card className="border-[#008060]/20 bg-[#008060]/5 border-0 shadow-sm">
-              <CardContent className="flex items-center gap-3 py-4">
-                <Store className="w-5 h-5 text-[#008060]" />
-                <div>
-                  <p className="font-medium text-[#18181B]">
-                    Cart items from {cart.store_count} store{cart.store_count > 1 ? 's' : ''}
-                  </p>
-                  <p className="text-sm text-muted-foreground">
-                    Each store must be checked out separately to ensure proper fulfillment
-                  </p>
-                </div>
-              </CardContent>
-            </Card>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Main Cart Content - 2 columns */}
+            <div className="lg:col-span-2 space-y-6">
+              {/* Store Boundary Notice */}
+              <Card className="border-[#008060]/20 bg-[#008060]/5 border-0 shadow-sm">
+                <CardContent className="flex items-center gap-3 py-4">
+                  <Store className="w-5 h-5 text-[#008060]" />
+                  <div>
+                    <p className="font-medium text-[#18181B]">
+                      Cart items from {cart.store_count} store{cart.store_count > 1 ? 's' : ''}
+                    </p>
+                    <p className="text-sm text-muted-foreground">
+                      Each store must be checked out separately to ensure proper fulfillment
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
 
             {/* Store-Grouped Carts */}
             {cart.stores.map((store) => (
