@@ -1110,6 +1110,432 @@ class ShopifyIntegrationTester:
             self.log_test("Shipping includes weight surcharge for heavy items", False,
                         "Failed to add heavy test item", add_data)
 
+    # ============== CHECKOUT API TESTS ==============
+    
+    def test_get_checkout_config(self):
+        """Test GET /checkout/config - returns Stripe publishable key"""
+        success, data = self.make_request('GET', '/checkout/config')
+        
+        if success and isinstance(data, dict):
+            has_stripe_key = 'stripe_publishable_key' in data
+            has_currency = 'currency' in data
+            has_country = 'country' in data
+            
+            if has_stripe_key and has_currency and has_country:
+                stripe_key = data.get('stripe_publishable_key')
+                currency = data.get('currency')
+                country = data.get('country')
+                if stripe_key and currency == 'USD' and country == 'US':
+                    self.log_test("GET /checkout/config returns Stripe publishable key", True,
+                                f"Stripe key: {stripe_key[:20]}..., Currency: {currency}, Country: {country}")
+                else:
+                    self.log_test("GET /checkout/config returns Stripe publishable key", False,
+                                f"Invalid config values: key={bool(stripe_key)}, currency={currency}, country={country}", data)
+            else:
+                self.log_test("GET /checkout/config returns Stripe publishable key", False,
+                            "Missing required config fields", data)
+        else:
+            self.log_test("GET /checkout/config returns Stripe publishable key", False,
+                        "Invalid response format", data)
+
+    def test_create_checkout_session(self):
+        """Test POST /checkout/create - creates session with locked snapshots"""
+        checkout_request = {
+            "user_id": "demo-user-001",
+            "shipping_address": {
+                "city": "San Francisco",
+                "state": "CA",
+                "postal_code": "94102",
+                "country": "US",
+                "country_code": "US"
+            },
+            "shipping_method": "standard"
+        }
+        
+        success, data = self.make_request('POST', '/checkout/create', checkout_request)
+        
+        if success and isinstance(data, dict):
+            required_fields = ['checkout_session_id', 'stripe_client_secret', 'summary', 'stores', 'shipping_address']
+            has_all_fields = all(field in data for field in required_fields)
+            
+            if has_all_fields:
+                checkout_id = data.get('checkout_session_id')
+                client_secret = data.get('stripe_client_secret')
+                summary = data.get('summary', {})
+                stores = data.get('stores', [])
+                
+                # Check summary structure
+                summary_fields = ['store_count', 'total_items', 'combined_subtotal', 'combined_shipping', 'combined_total']
+                has_summary_fields = all(field in summary for field in summary_fields)
+                
+                if checkout_id and client_secret and has_summary_fields and len(stores) > 0:
+                    store_count = summary.get('store_count')
+                    combined_total = summary.get('combined_total')
+                    self.log_test("POST /checkout/create creates session with locked snapshots", True,
+                                f"Session {checkout_id} created with {store_count} stores, total: ${combined_total}")
+                    return checkout_id  # Return for use in other tests
+                else:
+                    self.log_test("POST /checkout/create creates session with locked snapshots", False,
+                                f"Missing or invalid session data", data)
+            else:
+                missing = [f for f in required_fields if f not in data]
+                self.log_test("POST /checkout/create creates session with locked snapshots", False,
+                            f"Missing fields: {missing}", data)
+        else:
+            self.log_test("POST /checkout/create creates session with locked snapshots", False,
+                        "Invalid response format", data)
+        return None
+
+    def test_get_checkout_session(self):
+        """Test GET /checkout/{id} - returns checkout session details"""
+        # Create a checkout session first
+        checkout_id = self.test_create_checkout_session()
+        
+        if checkout_id:
+            success, data = self.make_request('GET', f'/checkout/{checkout_id}')
+            
+            if success and isinstance(data, dict):
+                has_checkout_session = 'checkout_session' in data
+                has_snapshots = 'snapshots' in data
+                
+                if has_checkout_session and has_snapshots:
+                    session = data.get('checkout_session', {})
+                    snapshots = data.get('snapshots', [])
+                    
+                    session_fields = ['id', 'user_id', 'status', 'combined_total', 'payment_confirmed']
+                    has_session_fields = all(field in session for field in session_fields)
+                    
+                    if has_session_fields and len(snapshots) > 0:
+                        session_id = session.get('id')
+                        status = session.get('status')
+                        payment_confirmed = session.get('payment_confirmed')
+                        if session_id == checkout_id and status == 'pending' and not payment_confirmed:
+                            self.log_test("GET /checkout/{id} returns checkout session details", True,
+                                        f"Session details retrieved: status={status}, snapshots={len(snapshots)}")
+                        else:
+                            self.log_test("GET /checkout/{id} returns checkout session details", False,
+                                        f"Unexpected session state: {session_id}, {status}, {payment_confirmed}", data)
+                    else:
+                        self.log_test("GET /checkout/{id} returns checkout session details", False,
+                                    f"Missing session fields or no snapshots", data)
+                else:
+                    self.log_test("GET /checkout/{id} returns checkout session details", False,
+                                "Missing checkout_session or snapshots field", data)
+            else:
+                self.log_test("GET /checkout/{id} returns checkout session details", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("GET /checkout/{id} returns checkout session details", False,
+                        "No checkout session ID available for testing")
+
+    def test_checkout_session_status(self):
+        """Test GET /checkout/{id}/status - returns payment status"""
+        # Create a checkout session first
+        checkout_id = self.test_create_checkout_session()
+        
+        if checkout_id:
+            success, data = self.make_request('GET', f'/checkout/{checkout_id}/status')
+            
+            if success and isinstance(data, dict):
+                required_fields = ['checkout_session_id', 'status', 'payment_confirmed', 'payment_method']
+                has_all_fields = all(field in data for field in required_fields)
+                
+                if has_all_fields:
+                    returned_id = data.get('checkout_session_id')
+                    status = data.get('status')
+                    payment_confirmed = data.get('payment_confirmed')
+                    
+                    if returned_id == checkout_id and status in ['pending', 'payment_started', 'completed'] and isinstance(payment_confirmed, bool):
+                        self.log_test("GET /checkout/{id}/status returns payment status", True,
+                                    f"Status: {status}, Payment confirmed: {payment_confirmed}")
+                    else:
+                        self.log_test("GET /checkout/{id}/status returns payment status", False,
+                                    f"Invalid status data: {returned_id}, {status}, {payment_confirmed}", data)
+                else:
+                    missing = [f for f in required_fields if f not in data]
+                    self.log_test("GET /checkout/{id}/status returns payment status", False,
+                                f"Missing fields: {missing}", data)
+            else:
+                self.log_test("GET /checkout/{id}/status returns payment status", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("GET /checkout/{id}/status returns payment status", False,
+                        "No checkout session ID available for testing")
+
+    def test_confirm_checkout_payment(self):
+        """Test POST /checkout/{id}/confirm - confirms payment and completes checkout"""
+        # Create a checkout session first
+        checkout_id = self.test_create_checkout_session()
+        
+        if checkout_id:
+            # Test with Apple Pay method
+            success, data = self.make_request('POST', f'/checkout/{checkout_id}/confirm?payment_method=apple_pay')
+            
+            if success and isinstance(data, dict):
+                required_fields = ['status', 'checkout_session_id', 'payment_confirmed', 'payment_method', 'cart_cleared']
+                has_all_fields = all(field in data for field in required_fields)
+                
+                if has_all_fields:
+                    status = data.get('status')
+                    returned_id = data.get('checkout_session_id')
+                    payment_confirmed = data.get('payment_confirmed')
+                    payment_method = data.get('payment_method')
+                    cart_cleared = data.get('cart_cleared')
+                    
+                    if (status == 'completed' and returned_id == checkout_id and 
+                        payment_confirmed and payment_method == 'apple_pay' and cart_cleared):
+                        self.log_test("POST /checkout/{id}/confirm confirms payment and completes checkout", True,
+                                    f"Payment confirmed: {payment_method}, Cart cleared: {cart_cleared}")
+                        return checkout_id  # Return for payment history test
+                    else:
+                        self.log_test("POST /checkout/{id}/confirm confirms payment and completes checkout", False,
+                                    f"Unexpected confirmation result: {status}, {payment_confirmed}, {cart_cleared}", data)
+                else:
+                    missing = [f for f in required_fields if f not in data]
+                    self.log_test("POST /checkout/{id}/confirm confirms payment and completes checkout", False,
+                                f"Missing fields: {missing}", data)
+            else:
+                self.log_test("POST /checkout/{id}/confirm confirms payment and completes checkout", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("POST /checkout/{id}/confirm confirms payment and completes checkout", False,
+                        "No checkout session ID available for testing")
+        return None
+
+    def test_cancel_checkout(self):
+        """Test POST /checkout/{id}/cancel - cancels checkout"""
+        # Create a checkout session first
+        checkout_id = self.test_create_checkout_session()
+        
+        if checkout_id:
+            success, data = self.make_request('POST', f'/checkout/{checkout_id}/cancel')
+            
+            if success and isinstance(data, dict):
+                has_status = 'status' in data
+                has_checkout_id = 'checkout_session_id' in data
+                
+                if has_status and has_checkout_id:
+                    status = data.get('status')
+                    returned_id = data.get('checkout_session_id')
+                    
+                    if status == 'cancelled' and returned_id == checkout_id:
+                        self.log_test("POST /checkout/{id}/cancel cancels checkout", True,
+                                    f"Checkout {checkout_id} cancelled successfully")
+                    else:
+                        self.log_test("POST /checkout/{id}/cancel cancels checkout", False,
+                                    f"Unexpected cancellation result: {status}, {returned_id}", data)
+                else:
+                    self.log_test("POST /checkout/{id}/cancel cancels checkout", False,
+                                "Missing required response fields", data)
+            else:
+                self.log_test("POST /checkout/{id}/cancel cancels checkout", False,
+                            "Invalid response format", data)
+        else:
+            self.log_test("POST /checkout/{id}/cancel cancels checkout", False,
+                        "No checkout session ID available for testing")
+
+    def test_payment_history(self):
+        """Test GET /payments/history - returns user's payment history"""
+        # First complete a payment to have history
+        completed_checkout_id = self.test_confirm_checkout_payment()
+        
+        # Now check payment history
+        success, data = self.make_request('GET', '/payments/history?user_id=demo-user-001')
+        
+        if success and isinstance(data, dict):
+            has_payments = 'payments' in data
+            has_total = 'total' in data
+            
+            if has_payments and has_total:
+                payments = data.get('payments', [])
+                total = data.get('total', 0)
+                
+                if total >= 0:  # Should have at least 0 payments
+                    if len(payments) > 0:
+                        # Check payment structure
+                        first_payment = payments[0]
+                        payment_fields = ['id', 'checkout_session_id', 'user_id', 'amount', 'currency', 'status', 'payment_method']
+                        has_payment_fields = all(field in first_payment for field in payment_fields)
+                        
+                        if has_payment_fields:
+                            payment_method = first_payment.get('payment_method')
+                            amount = first_payment.get('amount')
+                            self.log_test("GET /payments/history returns user's payment history", True,
+                                        f"Found {len(payments)} payments, latest: ${amount} via {payment_method}")
+                        else:
+                            missing = [f for f in payment_fields if f not in first_payment]
+                            self.log_test("GET /payments/history returns user's payment history", False,
+                                        f"Payment missing fields: {missing}", first_payment)
+                    else:
+                        self.log_test("GET /payments/history returns user's payment history", True,
+                                    f"Payment history empty (total: {total})")
+                else:
+                    self.log_test("GET /payments/history returns user's payment history", False,
+                                f"Invalid total count: {total}", data)
+            else:
+                self.log_test("GET /payments/history returns user's payment history", False,
+                            "Missing payments or total field", data)
+        else:
+            self.log_test("GET /payments/history returns user's payment history", False,
+                        "Invalid response format", data)
+
+    def test_checkout_session_includes_totals(self):
+        """Test checkout session includes combined_subtotal, combined_shipping, combined_total"""
+        checkout_request = {
+            "user_id": "demo-user-001",
+            "shipping_address": {
+                "city": "Boston",
+                "state": "MA", 
+                "postal_code": "02101",
+                "country": "US",
+                "country_code": "US"
+            },
+            "shipping_method": "express"
+        }
+        
+        success, data = self.make_request('POST', '/checkout/create', checkout_request)
+        
+        if success and isinstance(data, dict):
+            summary = data.get('summary', {})
+            required_totals = ['combined_subtotal', 'combined_shipping', 'combined_total']
+            has_all_totals = all(field in summary for field in required_totals)
+            
+            if has_all_totals:
+                subtotal = float(summary.get('combined_subtotal', 0))
+                shipping = float(summary.get('combined_shipping', 0))
+                total = float(summary.get('combined_total', 0))
+                
+                # Verify math: total should equal subtotal + shipping
+                expected_total = subtotal + shipping
+                if abs(total - expected_total) < 0.01:  # Allow for floating point precision
+                    self.log_test("Checkout session includes combined_subtotal, combined_shipping, combined_total", True,
+                                f"Totals: subtotal=${subtotal:.2f}, shipping=${shipping:.2f}, total=${total:.2f}")
+                else:
+                    self.log_test("Checkout session includes combined_subtotal, combined_shipping, combined_total", False,
+                                f"Total calculation error: {subtotal} + {shipping} != {total}", summary)
+            else:
+                missing = [f for f in required_totals if f not in summary]
+                self.log_test("Checkout session includes combined_subtotal, combined_shipping, combined_total", False,
+                            f"Missing total fields: {missing}", summary)
+        else:
+            self.log_test("Checkout session includes combined_subtotal, combined_shipping, combined_total", False,
+                        "Invalid response format", data)
+
+    def test_payment_confirmation_clears_cart(self):
+        """Test payment confirmation clears user cart"""
+        # Add an item to cart first
+        test_item = {
+            "user_id": "test-user-clear-cart",
+            "store_id": "test-store-clear",
+            "shop_domain": "test-clear.myshopify.com",
+            "shopify_product_id": "clear123",
+            "shopify_variant_id": "clear456",
+            "product_title": "Clear Cart Test Product",
+            "quantity": 1,
+            "unit_price": "25.00"
+        }
+        
+        add_success, add_data = self.make_request('POST', '/cart/add', test_item)
+        
+        if add_success:
+            # Check cart has items
+            cart_success, cart_data = self.make_request('GET', '/cart?user_id=test-user-clear-cart')
+            
+            if cart_success and cart_data.get('total_items', 0) > 0:
+                # Create checkout session
+                checkout_request = {
+                    "user_id": "test-user-clear-cart",
+                    "shipping_address": {
+                        "city": "Portland",
+                        "state": "OR",
+                        "postal_code": "97201",
+                        "country": "US",
+                        "country_code": "US"
+                    },
+                    "shipping_method": "standard"
+                }
+                
+                checkout_success, checkout_data = self.make_request('POST', '/checkout/create', checkout_request)
+                
+                if checkout_success and 'checkout_session_id' in checkout_data:
+                    checkout_id = checkout_data['checkout_session_id']
+                    
+                    # Confirm payment
+                    confirm_success, confirm_data = self.make_request('POST', f'/checkout/{checkout_id}/confirm?payment_method=google_pay')
+                    
+                    if confirm_success and confirm_data.get('cart_cleared'):
+                        # Verify cart is now empty
+                        final_cart_success, final_cart_data = self.make_request('GET', '/cart?user_id=test-user-clear-cart')
+                        
+                        if final_cart_success and final_cart_data.get('total_items', -1) == 0:
+                            self.log_test("Payment confirmation clears user cart", True,
+                                        f"Cart cleared after payment confirmation")
+                        else:
+                            self.log_test("Payment confirmation clears user cart", False,
+                                        f"Cart not cleared: {final_cart_data.get('total_items')}", final_cart_data)
+                    else:
+                        self.log_test("Payment confirmation clears user cart", False,
+                                    "Payment confirmation failed", confirm_data)
+                else:
+                    self.log_test("Payment confirmation clears user cart", False,
+                                "Checkout creation failed", checkout_data)
+            else:
+                self.log_test("Payment confirmation clears user cart", False,
+                            "Cart setup failed - no items in cart", cart_data)
+        else:
+            self.log_test("Payment confirmation clears user cart", False,
+                        "Failed to add test item to cart", add_data)
+
+    def test_snapshots_locked_before_payment(self):
+        """Test snapshots are LOCKED before payment"""
+        checkout_request = {
+            "user_id": "demo-user-001",
+            "shipping_address": {
+                "city": "Austin",
+                "state": "TX",
+                "postal_code": "78701",
+                "country": "US",
+                "country_code": "US"
+            },
+            "shipping_method": "overnight"
+        }
+        
+        success, data = self.make_request('POST', '/checkout/create', checkout_request)
+        
+        if success and isinstance(data, dict):
+            checkout_id = data.get('checkout_session_id')
+            
+            if checkout_id:
+                # Get checkout session details to check snapshots
+                session_success, session_data = self.make_request('GET', f'/checkout/{checkout_id}')
+                
+                if session_success and isinstance(session_data, dict):
+                    snapshots = session_data.get('snapshots', [])
+                    
+                    if len(snapshots) > 0:
+                        # Check that all snapshots are locked
+                        all_locked = all(snapshot.get('status') == 'locked' for snapshot in snapshots)
+                        locked_count = sum(1 for snapshot in snapshots if snapshot.get('status') == 'locked')
+                        
+                        if all_locked:
+                            self.log_test("Snapshots are LOCKED before payment", True,
+                                        f"All {len(snapshots)} snapshots locked before payment")
+                        else:
+                            self.log_test("Snapshots are LOCKED before payment", False,
+                                        f"Only {locked_count}/{len(snapshots)} snapshots locked", snapshots)
+                    else:
+                        self.log_test("Snapshots are LOCKED before payment", False,
+                                    "No snapshots found in checkout session", session_data)
+                else:
+                    self.log_test("Snapshots are LOCKED before payment", False,
+                                "Failed to get checkout session details", session_data)
+            else:
+                self.log_test("Snapshots are LOCKED before payment", False,
+                            "No checkout session ID in response", data)
+        else:
+            self.log_test("Snapshots are LOCKED before payment", False,
+                        "Failed to create checkout session", data)
+
     def run_all_tests(self):
         """Run all backend API tests"""
         print("🚀 Starting Shopify Integration Backend API Tests")
