@@ -994,6 +994,16 @@ const CartPage = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [snapshots, setSnapshots] = useState([]);
   const [removeStoreDialog, setRemoveStoreDialog] = useState(null);
+  const [shippingData, setShippingData] = useState(null);
+  const [shippingAddress, setShippingAddress] = useState({
+    city: "New York",
+    state: "NY",
+    postal_code: "10001",
+    country: "US",
+    country_code: "US"
+  });
+  const [selectedMethod, setSelectedMethod] = useState("standard");
+  const [isCalculatingShipping, setIsCalculatingShipping] = useState(false);
   const navigate = useNavigate();
   
   // Demo user ID - in production, get from auth
@@ -1019,10 +1029,34 @@ const CartPage = () => {
     }
   }, []);
 
+  const calculateShipping = useCallback(async () => {
+    if (!cart?.stores?.length) return;
+    setIsCalculatingShipping(true);
+    try {
+      const response = await axios.post(`${API}/shipping/calculate-all`, {
+        user_id: USER_ID,
+        shipping_address: shippingAddress,
+        shipping_method: selectedMethod
+      });
+      setShippingData(response.data);
+    } catch (e) {
+      console.error("Error calculating shipping:", e);
+      toast.error("Failed to calculate shipping");
+    }
+    setIsCalculatingShipping(false);
+  }, [cart?.stores?.length, shippingAddress, selectedMethod]);
+
   useEffect(() => {
     fetchCart();
     fetchSnapshots();
   }, [fetchCart, fetchSnapshots]);
+
+  // Calculate shipping when cart or address changes
+  useEffect(() => {
+    if (cart?.stores?.length > 0) {
+      calculateShipping();
+    }
+  }, [cart?.stores?.length, shippingAddress, selectedMethod, calculateShipping]);
 
   const updateQuantity = async (storeId, itemId, newQuantity) => {
     try {
