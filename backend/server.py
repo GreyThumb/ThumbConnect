@@ -11,6 +11,7 @@ import base64
 import json
 import asyncio
 import httpx
+import stripe
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional, Dict, Any
@@ -26,6 +27,11 @@ load_dotenv(ROOT_DIR / '.env')
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
 db = client[os.environ['DB_NAME']]
+
+# Stripe config
+STRIPE_SECRET_KEY = os.environ.get('STRIPE_SECRET_KEY', '')
+STRIPE_PUBLISHABLE_KEY = os.environ.get('STRIPE_PUBLISHABLE_KEY', '')
+stripe.api_key = STRIPE_SECRET_KEY
 
 # Shopify config
 SHOPIFY_API_KEY = os.environ.get('SHOPIFY_API_KEY', '')
