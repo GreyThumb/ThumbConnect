@@ -1145,6 +1145,194 @@ const Dashboard = () => {
         </DialogContent>
       </Dialog>
 
+      {/* Order Detail Dialog */}
+      <Dialog open={!!selectedOrder} onOpenChange={() => setSelectedOrder(null)}>
+        <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ClipboardList className="w-5 h-5" />
+              Order Details
+            </DialogTitle>
+            <DialogDescription className="mono-text">
+              Thumb Order: {selectedOrder?.id}
+            </DialogDescription>
+          </DialogHeader>
+          {selectedOrder && (
+            <div className="space-y-6 mt-4">
+              {/* Order Status Header */}
+              <div className="flex items-center justify-between p-4 bg-muted rounded-lg">
+                <div>
+                  <p className="text-sm text-muted-foreground">Status</p>
+                  <Badge 
+                    variant="outline" 
+                    className={
+                      selectedOrder.status === "created" || selectedOrder.status === "fulfilled" || selectedOrder.status === "shipped" 
+                        ? "bg-[#008060]/10 text-[#008060] border-[#008060]/20 mt-1" 
+                        : selectedOrder.status === "refunded" || selectedOrder.status === "partially_refunded"
+                        ? "bg-orange-50 text-orange-600 border-orange-200 mt-1"
+                        : selectedOrder.status === "failed" || selectedOrder.status === "cancelled"
+                        ? "bg-red-50 text-red-600 border-red-200 mt-1"
+                        : "bg-yellow-50 text-yellow-600 border-yellow-200 mt-1"
+                    }
+                  >
+                    {selectedOrder.status}
+                  </Badge>
+                </div>
+                {selectedOrder.shopify_order_id && (
+                  <a
+                    href={`https://${selectedOrder.shop_domain}/admin/orders/${selectedOrder.shopify_order_id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-2 text-[#008060] hover:underline"
+                  >
+                    <ExternalLinkIcon className="w-4 h-4" />
+                    View in Shopify
+                  </a>
+                )}
+              </div>
+
+              {/* Order Info Grid */}
+              <div className="grid grid-cols-2 gap-4 text-sm">
+                <div>
+                  <p className="text-muted-foreground">Shopify Order</p>
+                  <p className="font-medium">{selectedOrder.shopify_order_name || selectedOrder.shopify_order_id || "—"}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Fulfillment</p>
+                  <Badge variant="outline" className={
+                    selectedOrder.fulfillment_status === "fulfilled" 
+                      ? "bg-[#008060]/10 text-[#008060]" 
+                      : selectedOrder.fulfillment_status === "partial"
+                      ? "bg-yellow-50 text-yellow-600"
+                      : ""
+                  }>
+                    {selectedOrder.fulfillment_status || "unfulfilled"}
+                  </Badge>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Created</p>
+                  <p className="font-medium">{new Date(selectedOrder.created_at).toLocaleString()}</p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Payment ID</p>
+                  <p className="font-medium mono-text text-xs">{selectedOrder.payment_id?.substring(0, 16)}...</p>
+                </div>
+              </div>
+
+              <Separator />
+
+              {/* Customer Info */}
+              <div>
+                <h4 className="font-medium mb-3 flex items-center gap-2">
+                  <User className="w-4 h-4" />
+                  Customer
+                </h4>
+                <div className="bg-muted/50 rounded-lg p-4 space-y-2">
+                  <p className="font-medium">{selectedOrder.customer_name || "—"}</p>
+                  <p className="text-sm text-muted-foreground">{selectedOrder.customer_email}</p>
+                  {selectedOrder.customer_phone && (
+                    <p className="text-sm text-muted-foreground">{selectedOrder.customer_phone}</p>
+                  )}
+                </div>
+              </div>
+
+              {/* Shipping Address */}
+              {selectedOrder.shipping_address && Object.keys(selectedOrder.shipping_address).length > 0 && (
+                <div>
+                  <h4 className="font-medium mb-3 flex items-center gap-2">
+                    <Truck className="w-4 h-4" />
+                    Shipping
+                  </h4>
+                  <div className="bg-muted/50 rounded-lg p-4">
+                    <p className="text-sm">
+                      {selectedOrder.shipping_address.street && `${selectedOrder.shipping_address.street}, `}
+                      {selectedOrder.shipping_address.city}, {selectedOrder.shipping_address.state} {selectedOrder.shipping_address.postal_code}
+                    </p>
+                    <p className="text-sm text-muted-foreground mt-1">
+                      {selectedOrder.shipping_label || selectedOrder.shipping_method || "Standard shipping"}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Line Items */}
+              {selectedOrder.line_items?.length > 0 && (
+                <div>
+                  <h4 className="font-medium mb-3 flex items-center gap-2">
+                    <Package className="w-4 h-4" />
+                    Items ({selectedOrder.item_count})
+                  </h4>
+                  <div className="border rounded-lg overflow-hidden">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Item</TableHead>
+                          <TableHead className="text-right">Qty</TableHead>
+                          <TableHead className="text-right">Price</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {selectedOrder.line_items.map((item, idx) => (
+                          <TableRow key={idx}>
+                            <TableCell>
+                              <p className="font-medium">{item.product_title || item.title}</p>
+                              {item.variant_title && (
+                                <p className="text-xs text-muted-foreground">{item.variant_title}</p>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right">{item.quantity}</TableCell>
+                            <TableCell className="text-right">${item.unit_price || item.price}</TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                </div>
+              )}
+
+              <Separator />
+
+              {/* Order Totals */}
+              <div className="space-y-2">
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Subtotal</span>
+                  <span>${selectedOrder.order_subtotal}</span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-muted-foreground">Shipping</span>
+                  <span>${selectedOrder.shipping_amount}</span>
+                </div>
+                {parseFloat(selectedOrder.refunded_amount || "0") > 0 && (
+                  <div className="flex justify-between text-sm text-orange-600">
+                    <span className="flex items-center gap-1">
+                      <RotateCcw className="w-3 h-3" />
+                      Refunded
+                    </span>
+                    <span>-${selectedOrder.refunded_amount}</span>
+                  </div>
+                )}
+                <Separator />
+                <div className="flex justify-between font-bold text-lg">
+                  <span>Total</span>
+                  <span>${selectedOrder.order_total}</span>
+                </div>
+              </div>
+
+              {/* Error Info (if failed) */}
+              {selectedOrder.status === "failed" && selectedOrder.error_message && (
+                <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
+                  <p className="text-sm font-medium text-red-700 flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4" />
+                    Error
+                  </p>
+                  <p className="text-sm text-red-600 mt-1">{selectedOrder.error_message}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+
       {/* Disconnect Confirmation */}
       <AlertDialog open={disconnectDialog} onOpenChange={setDisconnectDialog}>
         <AlertDialogContent>
