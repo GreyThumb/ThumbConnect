@@ -362,6 +362,95 @@ class PaymentTransaction(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
+# ============== SHOPIFY ORDER MODELS ==============
+class OrderStatus(str, Enum):
+    PENDING = "pending"
+    CREATED = "created"
+    FAILED = "failed"
+    PARTIALLY_FULFILLED = "partially_fulfilled"
+    FULFILLED = "fulfilled"
+    CANCELLED = "cancelled"
+
+class FulfillmentStatus(str, Enum):
+    UNFULFILLED = "unfulfilled"
+    PARTIAL = "partial"
+    FULFILLED = "fulfilled"
+
+class ThumbOrder(BaseModel):
+    """Thumb order - maps ONE payment to MANY Shopify orders
+    HARD RULE: Each ThumbOrder belongs to exactly ONE store"""
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    # Payment reference (ONE payment maps to MANY orders)
+    payment_id: str
+    checkout_session_id: str
+    # Store identification (exactly ONE store per order)
+    store_id: str
+    shop_domain: str
+    # Shopify order reference
+    shopify_order_id: Optional[str] = None
+    shopify_order_number: Optional[str] = None
+    shopify_order_name: Optional[str] = None
+    # Financial
+    order_subtotal: str
+    shipping_amount: str
+    order_total: str
+    currency: str = "USD"
+    # Line items (snapshot of items for this store only)
+    line_items: List[Dict[str, Any]] = []
+    item_count: int = 0
+    # Customer info
+    customer_email: str
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
+    # Shipping
+    shipping_address: Dict[str, Any] = {}
+    shipping_method: Optional[str] = None
+    shipping_label: Optional[str] = None
+    # Status
+    status: OrderStatus = OrderStatus.PENDING
+    fulfillment_status: FulfillmentStatus = FulfillmentStatus.UNFULFILLED
+    # Idempotency (payment_id + store_id)
+    idempotency_key: str = ""
+    # Error tracking
+    error_message: Optional[str] = None
+    error_count: int = 0
+    last_error_at: Optional[datetime] = None
+    # Timestamps
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    shopify_created_at: Optional[datetime] = None
+
+class OrderCreationLog(BaseModel):
+    """Log of order creation attempts for debugging"""
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    payment_id: str
+    store_id: str
+    thumb_order_id: str
+    idempotency_key: str
+    action: str  # create, retry, success, failure
+    shopify_order_id: Optional[str] = None
+    error_message: Optional[str] = None
+    error_details: Optional[Dict[str, Any]] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+# ============== ORDER REQUEST MODELS ==============
+class CustomerInfo(BaseModel):
+    email: str
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    phone: Optional[str] = None
+
+class CreateOrdersRequest(BaseModel):
+    """Request to fan-out orders from a confirmed payment"""
+    payment_id: str
+    customer: CustomerInfo
+
+class RetryOrderRequest(BaseModel):
+    """Retry failed order creation for a specific store"""
+    thumb_order_id: str
+
 # ============== CHECKOUT REQUEST MODELS ==============
 class CreateCheckoutRequest(BaseModel):
     user_id: str
