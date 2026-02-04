@@ -67,6 +67,91 @@ class SnapshotStatus(str, Enum):
     LOCKED = "locked"
     EXPIRED = "expired"
 
+# ============== SHIPPING ENUMS & MODELS ==============
+class ShippingZone(str, Enum):
+    LOCAL = "local"        # Same city/region
+    REGIONAL = "regional"  # Same state/province
+    NATIONAL = "national"  # Same country
+    INTERNATIONAL = "international"
+
+class ShippingMethod(str, Enum):
+    STANDARD = "standard"
+    EXPRESS = "express"
+    OVERNIGHT = "overnight"
+    FREE = "free"
+
+class Address(BaseModel):
+    """Shipping address model"""
+    model_config = ConfigDict(extra="ignore")
+    street: Optional[str] = None
+    city: str
+    state: Optional[str] = None
+    postal_code: str
+    country: str = "US"
+    country_code: str = "US"
+
+class StoreShippingConfig(BaseModel):
+    """Store's shipping configuration - ship-from location and rates"""
+    model_config = ConfigDict(extra="ignore")
+    store_id: str
+    shop_domain: str
+    # Ship-from location
+    ship_from_city: str
+    ship_from_state: Optional[str] = None
+    ship_from_postal_code: str
+    ship_from_country: str = "US"
+    ship_from_country_code: str = "US"
+    # Zone-based pricing (per zone)
+    zone_rates: Dict[str, Dict[str, float]] = {
+        "local": {"standard": 5.99, "express": 12.99, "overnight": 24.99},
+        "regional": {"standard": 8.99, "express": 18.99, "overnight": 34.99},
+        "national": {"standard": 12.99, "express": 24.99, "overnight": 49.99},
+        "international": {"standard": 29.99, "express": 59.99, "overnight": 99.99}
+    }
+    # Weight-based surcharge (per kg/lb)
+    weight_surcharge_per_unit: float = 1.50
+    weight_unit: str = "kg"
+    # Free shipping threshold (0 = disabled)
+    free_shipping_threshold: float = 0.0
+    # Flat rate option (overrides zone if set)
+    flat_rate: Optional[float] = None
+    # Active status
+    is_active: bool = True
+
+class ShippingCalculation(BaseModel):
+    """Calculated shipping for a single store"""
+    model_config = ConfigDict(extra="ignore")
+    store_id: str
+    shop_domain: str
+    # Determined zone
+    shipping_zone: ShippingZone
+    shipping_method: ShippingMethod
+    # Costs breakdown
+    base_cost: float
+    weight_surcharge: float
+    total_shipping_cost: float
+    # Display
+    shipping_label: str
+    estimated_days: Optional[str] = None
+    # Flags
+    is_free_shipping: bool = False
+    free_shipping_reason: Optional[str] = None
+
+class StoreCheckoutTotals(BaseModel):
+    """Complete totals for a single store checkout"""
+    model_config = ConfigDict(extra="ignore")
+    store_id: str
+    shop_domain: str
+    subtotal: float
+    shipping_cost: float
+    shipping_label: str
+    shipping_zone: str
+    shipping_method: str
+    total: float
+    currency: str = "USD"
+    item_count: int
+    total_weight: Optional[float] = None
+
 # ============== CART MODELS (STORE-ISOLATED) ==============
 class CartItem(BaseModel):
     """A single item in the cart - MUST belong to exactly one store"""
