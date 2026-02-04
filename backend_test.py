@@ -1532,6 +1532,24 @@ class ShopifyIntegrationTester:
 
     def test_snapshots_locked_before_payment(self):
         """Test snapshots are LOCKED before payment"""
+        # First add some items to demo user's cart
+        demo_items = [
+            {
+                "user_id": "demo-user-001",
+                "store_id": "delta-home-store",
+                "shop_domain": "delta-home.myshopify.com",
+                "shopify_product_id": "home123",
+                "shopify_variant_id": "home456",
+                "product_title": "Demo Home Item",
+                "quantity": 1,
+                "unit_price": "39.99"
+            }
+        ]
+        
+        # Add items to cart
+        for item in demo_items:
+            self.make_request('POST', '/cart/add', item)
+        
         checkout_request = {
             "user_id": "demo-user-001",
             "shipping_address": {
