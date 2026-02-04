@@ -106,3 +106,61 @@ Build a production-ready "Connect Shopify" integration for Thumb. Create a Shopi
    - WEBHOOK_CALLBACK_URL (e.g., https://your-domain.com/api/shopify/webhook)
 4. Test OAuth flow with a development store
 5. Register for webhook events in Shopify Partner Dashboard
+
+---
+
+## Multi-Store Cart System (2026-02-04)
+
+### Overview
+Added multi-store cart system with strict store boundary enforcement for marketplace compliance.
+
+### Data Models Added
+- **CartItem**: Single item bound to exactly one store
+- **StoreCart**: Grouped cart items for a single store
+- **Cart**: User's full cart organized by store_id
+- **CartSnapshot**: Immutable copy of single store's cart for checkout
+
+### Cart API Endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| /api/cart | GET | Get cart grouped by stores |
+| /api/cart/add | POST | Add item to cart (store-scoped) |
+| /api/cart/quantity | PUT | Update quantity (store-scoped) |
+| /api/cart/store | DELETE | Remove all items from one store |
+| /api/cart/clear | DELETE | Clear entire cart |
+| /api/cart/snapshot | POST | Create immutable single-store snapshot |
+| /api/cart/snapshot/{id} | GET | Get snapshot details |
+| /api/cart/snapshots | GET | List user's snapshots |
+| /api/cart/snapshot/{id}/lock | PUT | Lock snapshot for checkout |
+| /api/cart/snapshot/{id}/expire | PUT | Mark snapshot expired |
+
+### Hard Rules Enforced
+1. ✅ Cart items MUST belong to exactly one store
+2. ✅ Checkout snapshots contain items from ONE store only
+3. ✅ Quantity updates are store-scoped
+4. ✅ Removing a store only removes that store's items
+5. ✅ Store boundaries preserved in all operations
+
+### Cart Item Fields
+- store_id, shop_domain (store identification)
+- shopify_product_id, shopify_variant_id
+- product_title, variant_title, variant_options
+- quantity, unit_price, currency
+- weight, weight_unit, requires_shipping
+- image_url, added_at
+
+### Frontend Features
+- Cart page at /cart with store-grouped display
+- Store boundary notice explaining separate checkout
+- Per-store subtotals and item counts
+- Quantity +/- controls per item
+- Create Snapshot button per store
+- Remove Store button with confirmation
+- Clear All cart button
+- Checkout Snapshots section
+
+### Not Implemented (Out of Scope)
+- Checkout flow
+- Payment processing
+- Shipping calculation
+- Shopify order creation
