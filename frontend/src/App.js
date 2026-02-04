@@ -408,6 +408,17 @@ const Dashboard = () => {
           </div>
           {status?.shop_domain && (
             <div className="flex items-center gap-4">
+              <Link to="/cart">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="flex items-center gap-2"
+                  data-testid="cart-btn"
+                >
+                  <ShoppingCart className="w-4 h-4" />
+                  Cart
+                </Button>
+              </Link>
               <div className="status-connected px-3 py-1.5 rounded-full flex items-center gap-2">
                 <span className="w-2 h-2 bg-[#008060] rounded-full"></span>
                 <span className="text-sm font-medium">{status.shop_domain}</span>
