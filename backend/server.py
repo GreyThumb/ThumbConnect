@@ -404,6 +404,9 @@ class ThumbOrder(BaseModel):
     shipping_amount: str
     order_total: str
     currency: str = "USD"
+    # Refund tracking
+    refunded_amount: str = "0.00"
+    refund_count: int = 0
     # Line items (snapshot of items for this store only)
     line_items: List[Dict[str, Any]] = []
     item_count: int = 0
@@ -428,6 +431,42 @@ class ThumbOrder(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     shopify_created_at: Optional[datetime] = None
+
+class RefundRecord(BaseModel):
+    """Record of a refund processed from Shopify webhook
+    HARD RULES:
+    - Refund MUST be store-scoped
+    - Refund amount MUST NOT exceed store order total
+    - Refund execution MUST be idempotent (shopify_refund_id)
+    - Duplicate webhooks MUST NOT create duplicate refunds
+    """
+    model_config = ConfigDict(extra="ignore")
+    id: str = Field(default_factory=lambda: secrets.token_hex(16))
+    # Shopify identifiers
+    shopify_refund_id: str  # Primary idempotency key
+    shopify_order_id: str
+    shop_domain: str
+    store_id: str
+    # Thumb references
+    thumb_order_id: str
+    payment_id: str
+    # Refund details
+    refund_amount: str  # Amount for THIS store only
+    currency: str = "USD"
+    reason: Optional[str] = None
+    note: Optional[str] = None
+    # Line items refunded
+    refunded_line_items: List[Dict[str, Any]] = []
+    # Stripe refund
+    stripe_refund_id: Optional[str] = None
+    stripe_refund_status: Optional[str] = None
+    # Status
+    status: RefundStatus = RefundStatus.PENDING
+    error_message: Optional[str] = None
+    # Timestamps
+    shopify_created_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    processed_at: Optional[datetime] = None
 
 class OrderCreationLog(BaseModel):
     """Log of order creation attempts for debugging"""
